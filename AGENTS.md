@@ -311,7 +311,11 @@ work. Lefthook checks staged Markdown files through
 
 - `bunx --no-install` can fall back to a globally available executable on
   `PATH`. Bun install smoke tests must assert the local shim exists and isolate
-  `PATH` so a missing package-local `treeboot` cannot false-pass.
+  `PATH` so a missing package-local `treeboot` cannot false-pass. With Bun 1.4.4
+  and 1.4.5, `bun x --no-install treeboot` still succeeds after every local shim
+  is disabled, so `npm/scripts/smoke-host.ts` fails. `mise.toml` holds Bun at
+  1.4.3, and `.github/renovate-mise.config.js` caps Bun below 1.4.4, until that
+  guard is revisited.
 
 - GitHub Actions are pinned and checked with `pinact`. `.pinact.yaml` applies a
   7-day minimum release age to updates and API-backed checks. Pinact does not
@@ -349,15 +353,35 @@ work. Lefthook checks staged Markdown files through
   default to `info` and make three attempts within the monthly update window so
   a concurrent default-branch change does not delay maintenance for a month.
   Keep `:disableDependencyDashboard` in the Renovate preset list; with
-  `config:recommended`, `dependencyDashboard: false` alone can still produce a
-  Dependency Dashboard issue in this self-hosted flow. Renovate PR creation is
+  `config:recommended`, disabling `dependencyDashboard` alone can still produce
+  a Dependency Dashboard issue in this self-hosted flow. Renovate PR creation is
   intentionally `immediate` so updates behave like Dependabot updates. The
   release bot token also needs commit-status write permission; otherwise
   Renovate aborts while setting `renovate/stability-days` and reports the
-  misleading `repository-changed` branch error.
+  misleading `repository-changed` branch error. A `custom.regex` manager keeps
+  the workflow-level `CI_MISE_VERSION` pin in the monthly mise tools group, and
+  a package rule disables updates for the `msrv` task's Rust so MSRV changes
+  stay deliberate. Because that pin lives in `.github/workflows/`, the token
+  also requests workflows write permission, which the release bot app and its
+  installation must grant; GitHub rejects an app's commits to workflow files
+  without it, and token creation fails if the installation lacks it.
 - Mise-managed tools use a 7-day release-age cooldown and checked-in
   `mise.lock`; use a narrow override only for urgent security or CI-maintenance
   updates.
+- Every workflow that uses `jdx/mise-action` pins mise with a workflow-level
+  `CI_MISE_VERSION` and sets `MISE_LOCKED: "1"`; `mise run harness:check`
+  enforces both. Without the pin, the action installs the newest mise, and mise
+  2026.10.19 broke CI by rejecting the `exe` tool option. Locked mode makes CI
+  installs read only `mise.lock`, so a job never re-resolves or rewrites it.
+  Avoid `MISE_*` and `TREEBOOT_*` names for such workflow variables; mise and
+  treeboot read those prefixes.
+- Every `mise.lock` tool, including task-scoped ones, must resolve on all
+  lockfile platforms. A full `mise lock`, and the lock pass mise runs after a
+  fresh install outside locked mode, re-resolve every tool for every platform
+  and fail on the first missing asset. Restrict a tool whose releases lack some
+  platforms with the `os` option, as `os=linux/x64` does for the `RustSec` and
+  `cross` tools. The `msrv` task declares Rust 1.96.0 as a task-scoped tool so
+  the MSRV toolchain is locked and works under `MISE_LOCKED`.
 - Keep `ACTIONS_CACHE_SERVICE_V2` enabled with sccache's GitHub Actions backend.
   Without it, the v2 results URL accepts reads but every cache write fails while
   jobs remain green.

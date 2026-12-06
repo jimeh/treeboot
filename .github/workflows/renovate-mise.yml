@@ -35,15 +35,17 @@ jobs:
           persist-credentials: false
 
       - id: app-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.RELEASE_BOT_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
           permission-statuses: write
+          # CI_MISE_VERSION updates change files under .github/workflows/.
+          permission-workflows: write
 
-      - uses: renovatebot/github-action@230ce922b08968d0a4f6f70f295601daff09ef1d # v46.3.7
+      - uses: renovatebot/github-action@1376d90bcd3a4d4e7393ae762eea56ac684aee38 # v48.0.0
         env:
           LOG_LEVEL: ${{ inputs['log-level'] || 'info' }}
           RENOVATE_BYPASS_SCHEDULE: ${{ inputs['bypass-schedule'] == true }}

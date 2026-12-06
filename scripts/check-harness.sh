@@ -182,6 +182,103 @@ if ! awk '$0 == "      - run: mise run audit:deps:ci" { found = 1 } END { exit !
   fail ".github/workflows/ci.yml must run the prebuilt cargo-audit task"
 fi
 
+# Prints "<mise-action steps> <steps without the CI_MISE_VERSION pin>" for one
+# workflow. A step spans its "- " line and every deeper-indented line after it;
+# blank lines and comments are ignored. The pin counts only as a direct child of
+# the step's own "with:" mapping, where mise-action reads its inputs.
+count_unpinned_mise_action_steps() {
+  awk -v quotes="\"'" '
+    function finish_step() {
+      if (in_step && is_mise) {
+        steps++
+        if (!pinned) { unpinned++ }
+      }
+      in_step = 0
+      in_with = 0
+      is_mise = 0
+      pinned = 0
+    }
+    { sub(/\r$/, "") }
+    /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+    {
+      match($0, /^ */)
+      indent = RLENGTH
+      line = substr($0, indent + 1)
+    }
+    in_step && indent <= step_indent { finish_step() }
+    !in_step && line ~ /^-( |$)/ {
+      in_step = 1
+      step_indent = indent
+      # Step keys align with the first key, wherever it follows the dash. A
+      # dash followed by only a comment leaves the first key on a later line.
+      match(line, /^- */)
+      line = substr(line, RLENGTH + 1)
+      indent += RLENGTH
+      if (line == "" || line ~ /^#/) {
+        key_indent = -1
+        next
+      }
+      key_indent = indent
+    }
+    !in_step { next }
+    key_indent < 0 { key_indent = indent }
+    in_with && indent <= with_indent { in_with = 0 }
+    indent == key_indent {
+      if (line ~ ("^uses:[[:space:]]*[" quotes "]?jdx/mise-action@")) { is_mise = 1 }
+      if (line ~ /^with:[[:space:]]*(#.*)?$/) {
+        in_with = 1
+        with_indent = indent
+        with_child_indent = 0
+      }
+      next
+    }
+    in_with {
+      if (!with_child_indent) { with_child_indent = indent }
+      if (indent == with_child_indent &&
+        line ~ /^version: [$][{][{] env[.]CI_MISE_VERSION [}][}][[:space:]]*(#.*)?$/) {
+        pinned = 1
+      }
+    }
+    END {
+      finish_step()
+      printf "%d %d\n", steps, unpinned
+    }
+  ' "$1"
+}
+
+ci_mise_versions=""
+for workflow in .github/workflows/*.yml .github/workflows/*.yaml; do
+  if [[ ! -f "${workflow}" ]]; then
+    continue
+  fi
+  # A separate assignment lets set -e stop on an awk failure instead of
+  # treating the workflow as having no mise-action steps.
+  mise_action_counts="$(count_unpinned_mise_action_steps "${workflow}")"
+  read -r mise_action_steps unpinned_steps <<<"${mise_action_counts}"
+  if [[ "${mise_action_steps}" -eq 0 ]]; then
+    continue
+  fi
+  if [[ "${unpinned_steps}" -ne 0 ]]; then
+    fail "${workflow} must pin every jdx/mise-action step to env.CI_MISE_VERSION"
+  fi
+  # Drop carriage returns so CRLF workflows match like the step counter does.
+  workflow_text="$(tr -d '\r' <"${workflow}")"
+  workflow_mise_version="$(
+    printf '%s\n' "${workflow_text}" |
+      sed -nE 's/^  CI_MISE_VERSION: "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p'
+  )"
+  if [[ -z "${workflow_mise_version}" ]]; then
+    fail "${workflow} must set a workflow-level CI_MISE_VERSION: \"X.Y.Z\""
+  fi
+  ci_mise_versions+="${workflow_mise_version}"$'\n'
+  if [[ $'\n'"${workflow_text}"$'\n' != *$'\n  MISE_LOCKED: "1"\n'* ]]; then
+    fail "${workflow} must set a workflow-level MISE_LOCKED: \"1\""
+  fi
+done
+if [[ "$(printf '%s' "${ci_mise_versions}" | sort -u | grep -c .)" -gt 1 ]]; then
+  fail "workflows using jdx/mise-action must agree on CI_MISE_VERSION"
+fi
+
 for github_tool in RustSec/rustsec cross-rs/cross; do
   if ! locked_tool_downloads_have_checksums "github:${github_tool}"; then
     fail "mise.lock must checksum every github:${github_tool} download"

@@ -20,6 +20,9 @@ env:
   CARGO_HTTP_MULTIPLEXING: "false"
   CARGO_NET_RETRY: "10"
   MISE_EXPERIMENTAL: true
+  MISE_LOCKED: "1"
+  # Renovate updates this pin through .github/renovate-mise.config.js.
+  CI_MISE_VERSION: "2026.12.0"
   MISE_RUSTUP_HOME: /home/runner/.local/share/mise/rustup
 
 jobs:
@@ -30,11 +33,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@2d8d4cafcbd33be2ea37d2b6f5ad595363d1f1ca # v5.1.1
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
         with:
-          minimum_release_age: 7d
+          version: ${{ env.CI_MISE_VERSION }}
           cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
-          cache_key: mise-v2-{{platform}}-{{file_hash}}
+          cache_key: mise-v2-{{version}}-{{platform}}-{{file_hash}}
       - run: mise run actions:lint
 
   audit:
@@ -44,11 +47,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@2d8d4cafcbd33be2ea37d2b6f5ad595363d1f1ca # v5.1.1
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
         with:
-          minimum_release_age: 7d
+          version: ${{ env.CI_MISE_VERSION }}
           cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
-          cache_key: mise-v2-{{platform}}-{{file_hash}}
+          cache_key: mise-v2-{{version}}-{{platform}}-{{file_hash}}
       - run: mise run audit:deps:ci
 
   format:
@@ -58,11 +61,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@2d8d4cafcbd33be2ea37d2b6f5ad595363d1f1ca # v5.1.1
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
         with:
-          minimum_release_age: 7d
+          version: ${{ env.CI_MISE_VERSION }}
           cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
-          cache_key: mise-v2-{{platform}}-{{file_hash}}
+          cache_key: mise-v2-{{version}}-{{platform}}-{{file_hash}}
       - run: mise run format:check
 
   generate:
@@ -75,11 +78,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@2d8d4cafcbd33be2ea37d2b6f5ad595363d1f1ca # v5.1.1
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
         with:
-          minimum_release_age: 7d
+          version: ${{ env.CI_MISE_VERSION }}
           cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
-          cache_key: mise-v2-{{platform}}-{{file_hash}}
+          cache_key: mise-v2-{{version}}-{{platform}}-{{file_hash}}
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
@@ -98,11 +101,11 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: jdx/mise-action@2d8d4cafcbd33be2ea37d2b6f5ad595363d1f1ca # v5.1.1
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
         with:
-          minimum_release_age: 7d
+          version: ${{ env.CI_MISE_VERSION }}
           cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
-          cache_key: mise-v2-{{platform}}-{{file_hash}}
+          cache_key: mise-v2-{{version}}-{{platform}}-{{file_hash}}
       - run: mise run harness:check
         env:
           TREEBOOT_SPEC_BASE_REF: ${{ github.event.pull_request.base.sha }}
@@ -127,11 +130,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@2d8d4cafcbd33be2ea37d2b6f5ad595363d1f1ca # v5.1.1
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
         with:
-          minimum_release_age: 7d
+          version: ${{ env.CI_MISE_VERSION }}
           cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
-          cache_key: mise-v2-{{platform}}-{{file_hash}}
+          cache_key: mise-v2-{{version}}-{{platform}}-{{file_hash}}
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
@@ -160,11 +163,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@2d8d4cafcbd33be2ea37d2b6f5ad595363d1f1ca # v5.1.1
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
         with:
-          minimum_release_age: 7d
+          version: ${{ env.CI_MISE_VERSION }}
           cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
-          cache_key: mise-v2-{{platform}}-{{file_hash}}
+          cache_key: mise-v2-{{version}}-{{platform}}-{{file_hash}}
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
@@ -182,11 +185,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@2d8d4cafcbd33be2ea37d2b6f5ad595363d1f1ca # v5.1.1
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
         with:
-          minimum_release_age: 7d
+          version: ${{ env.CI_MISE_VERSION }}
           cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
-          cache_key: mise-v2-npm-{{platform}}-{{file_hash}}
+          cache_key: mise-v2-{{version}}-npm-{{platform}}-{{file_hash}}
       - run: mise run npm:check
 
   test:
@@ -210,11 +213,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@2d8d4cafcbd33be2ea37d2b6f5ad595363d1f1ca # v5.1.1
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
         with:
-          minimum_release_age: 7d
+          version: ${{ env.CI_MISE_VERSION }}
           cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
-          cache_key: mise-v2-{{platform}}-{{file_hash}}
+          cache_key: mise-v2-{{version}}-{{platform}}-{{file_hash}}
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
@@ -230,7 +233,7 @@ jobs:
             --component rustfmt
       - run: mise run test
 
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
           package-manager-cache: false
@@ -260,11 +263,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@2d8d4cafcbd33be2ea37d2b6f5ad595363d1f1ca # v5.1.1
+      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
         with:
-          minimum_release_age: 7d
+          version: ${{ env.CI_MISE_VERSION }}
           cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
-          cache_key: mise-v2-standalone-conformance-{{platform}}-{{file_hash}}
+          cache_key: mise-v2-{{version}}-standalone-conformance-{{platform}}-{{file_hash}}
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
