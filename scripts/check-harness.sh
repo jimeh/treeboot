@@ -208,12 +208,15 @@ count_unpinned_mise_action_steps() {
     !in_step && line ~ /^- / {
       in_step = 1
       step_indent = indent
-      line = substr(line, 3)
-      indent += 2
+      # Step keys align with the first key, wherever it follows the dash.
+      match(line, /^- +/)
+      line = substr(line, RLENGTH + 1)
+      indent += RLENGTH
+      key_indent = indent
     }
     !in_step { next }
     in_with && indent <= with_indent { in_with = 0 }
-    indent == step_indent + 2 {
+    indent == key_indent {
       if (line ~ ("^uses:[[:space:]]*[" quotes "]?jdx/mise-action@")) { is_mise = 1 }
       if (line ~ /^with:[[:space:]]*(#.*)?$/) {
         in_with = 1
