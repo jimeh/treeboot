@@ -163,7 +163,12 @@ async function smokeInstall(
     throw new Error(`${manager} installed no local treeboot executable shim`);
   }
   const environment =
-    manager === "bun" ? isolatedBunEnvironment(localBinDirectory) : undefined;
+    manager === "bun"
+      ? await isolatedBunEnvironment(
+          localBinDirectory,
+          join(temporaryDirectory, "bun-launcher"),
+        )
+      : undefined;
   const launcher =
     manager === "npm"
       ? ["npx", "--no-install", "treeboot", "--version"]
@@ -180,39 +185,71 @@ async function smokeInstall(
     if (environment === undefined) {
       throw new Error("Bun launcher environment was not isolated");
     }
-    await assertMissingLocalBunShimFails(directory, localShims, environment);
+    await assertMissingLocalBunInstallFails(directory, localShims, environment);
   }
 }
 
-function isolatedBunEnvironment(
+async function isolatedBunEnvironment(
   localBinDirectory: string,
-): Record<string, string | undefined> {
+  privateDirectory: string,
+): Promise<Record<string, string | undefined>> {
   const environment = { ...process.env };
-  const pathKeys = Object.keys(environment).filter(
-    (key) => key.toLowerCase() === "path",
-  );
   const originalPath =
-    pathKeys
+    Object.keys(environment)
+      .filter((key) => key.toLowerCase() === "path")
       .map((key) => environment[key])
       .find((value) => value !== undefined) ?? "";
-  for (const key of pathKeys) {
-    delete environment[key];
+  replaceVariable(
+    environment,
+    process.platform === "win32" ? "Path" : "PATH",
+    isolateTreebootPath(localBinDirectory, originalPath),
+  );
+
+  // `bun x --no-install` also runs a tree that an earlier `bunx` left in its
+  // cache: under the install cache, or the temp directory as a fallback and on
+  // Windows. Private directories keep those trees out of both launcher checks.
+  const cacheDirectory = join(privateDirectory, "cache");
+  const tempDirectory = join(privateDirectory, "tmp");
+  await mkdir(cacheDirectory, { recursive: true });
+  await mkdir(tempDirectory, { recursive: true });
+  replaceVariable(environment, "BUN_INSTALL_CACHE_DIR", cacheDirectory);
+  for (const name of ["TMPDIR", "TMP", "TEMP"]) {
+    replaceVariable(environment, name, tempDirectory);
   }
-  environment[process.platform === "win32" ? "Path" : "PATH"] =
-    isolateTreebootPath(localBinDirectory, originalPath);
   return environment;
 }
 
-async function assertMissingLocalBunShimFails(
+function replaceVariable(
+  environment: Record<string, string | undefined>,
+  name: string,
+  value: string,
+): void {
+  for (const key of Object.keys(environment)) {
+    if (key.toLowerCase() === name.toLowerCase()) {
+      delete environment[key];
+    }
+  }
+  environment[name] = value;
+}
+
+async function assertMissingLocalBunInstallFails(
   directory: string,
   localShims: readonly string[],
   environment: Record<string, string | undefined>,
 ): Promise<void> {
-  const disabledShims = localShims.map((path) => `${path}.disabled`);
-  for (const [index, path] of localShims.entries()) {
-    await rename(path, disabledShims[index]!);
-  }
+  // On POSIX, Bun 1.4.4 and later run an installed package's `bin` entry when
+  // its `.bin` shim is missing, so hide the facade package along with the
+  // shims.
+  const localInstall = [
+    ...localShims,
+    join(directory, "node_modules", facadePackageName),
+  ];
+  const hidden: string[] = [];
   try {
+    for (const path of localInstall) {
+      await rename(path, `${path}.disabled`);
+      hidden.push(path);
+    }
     const child = Bun.spawn(
       [process.execPath, "x", "--no-install", "treeboot", "--version"],
       { cwd: directory, env: environment, stderr: "pipe", stdout: "pipe" },
@@ -220,15 +257,15 @@ async function assertMissingLocalBunShimFails(
     const status = await child.exited;
     if (status === 0) {
       throw new Error(
-        "Bun launcher resolved treeboot after every local shim was disabled",
+        "Bun launcher resolved treeboot with the local install hidden",
       );
     }
     console.log(
-      "Bun launcher rejected global fallback with every local shim disabled",
+      "Bun launcher rejected global fallback with the local install hidden",
     );
   } finally {
-    for (const [index, path] of localShims.entries()) {
-      await rename(disabledShims[index]!, path);
+    for (const path of hidden) {
+      await rename(`${path}.disabled`, path);
     }
   }
 }

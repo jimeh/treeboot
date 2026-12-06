@@ -7,6 +7,12 @@ updates:
       interval: "monthly"
     cooldown:
       default-days: 7
+    ignore:
+      # Hold Node types at major 22, the `engines.node >=22` floor in
+      # npm/treeboot, so code cannot use APIs from later majors. APIs added in
+      # later 22.x releases still type-check.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       bun-dependencies:
         patterns: ["*"]
