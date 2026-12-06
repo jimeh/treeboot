@@ -311,10 +311,13 @@ work. Lefthook checks staged Markdown files through
 
 - `bunx --no-install` can fall back to a globally available executable on
   `PATH`. Bun install smoke tests must assert the local shim exists and isolate
-  `PATH` so a missing package-local `treeboot` cannot false-pass. Bun 1.4.4 and
-  later also run an installed package's `bin` entry when its `.bin` shim is
-  missing, so the negative check in `npm/scripts/smoke-host.ts` must hide the
-  facade package directory as well as the shims.
+  `PATH` so a missing package-local `treeboot` cannot false-pass. On POSIX, Bun
+  1.4.4 and later also run an installed package's `bin` entry when its `.bin`
+  shim is missing, so the negative check in `npm/scripts/smoke-host.ts` must
+  hide the facade package directory as well as the shims. Bun also runs a
+  `treeboot` that an earlier `bunx` left in its install cache or temp directory,
+  so the launcher checks use private `BUN_INSTALL_CACHE_DIR` and temp
+  directories.
 
 - GitHub Actions are pinned and checked with `pinact`. `.pinact.yaml` applies a
   7-day minimum release age to updates and API-backed checks. Pinact does not
