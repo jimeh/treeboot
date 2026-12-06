@@ -184,15 +184,17 @@ fi
 
 # Prints "<mise-action steps> <steps without the CI_MISE_VERSION pin>" for one
 # workflow. A step spans its "- " line and every deeper-indented line after it;
-# blank lines and comments are ignored.
+# blank lines and comments are ignored. The pin counts only as a direct child of
+# the step's own "with:" mapping, where mise-action reads its inputs.
 count_unpinned_mise_action_steps() {
-  awk '
+  awk -v quotes="\"'" '
     function finish_step() {
       if (in_step && is_mise) {
         steps++
         if (!pinned) { unpinned++ }
       }
       in_step = 0
+      in_with = 0
       is_mise = 0
       pinned = 0
     }
@@ -207,10 +209,25 @@ count_unpinned_mise_action_steps() {
       in_step = 1
       step_indent = indent
       line = substr(line, 3)
+      indent += 2
     }
-    in_step && line ~ /^uses: jdx\/mise-action@/ { is_mise = 1 }
-    in_step && line ~ /^version: [$][{][{] env[.]CI_MISE_VERSION [}][}][[:space:]]*(#.*)?$/ {
-      pinned = 1
+    !in_step { next }
+    in_with && indent <= with_indent { in_with = 0 }
+    indent == step_indent + 2 {
+      if (line ~ ("^uses:[[:space:]]*[" quotes "]?jdx/mise-action@")) { is_mise = 1 }
+      if (line ~ /^with:[[:space:]]*(#.*)?$/) {
+        in_with = 1
+        with_indent = indent
+        with_child_indent = 0
+      }
+      next
+    }
+    in_with {
+      if (!with_child_indent) { with_child_indent = indent }
+      if (indent == with_child_indent &&
+        line ~ /^version: [$][{][{] env[.]CI_MISE_VERSION [}][}][[:space:]]*(#.*)?$/) {
+        pinned = 1
+      }
     }
     END {
       finish_step()
@@ -224,8 +241,10 @@ for workflow in .github/workflows/*.yml .github/workflows/*.yaml; do
   if [[ ! -f "${workflow}" ]]; then
     continue
   fi
-  read -r mise_action_steps unpinned_steps \
-    <<<"$(count_unpinned_mise_action_steps "${workflow}")"
+  # A separate assignment lets set -e stop on an awk failure instead of
+  # treating the workflow as having no mise-action steps.
+  mise_action_counts="$(count_unpinned_mise_action_steps "${workflow}")"
+  read -r mise_action_steps unpinned_steps <<<"${mise_action_counts}"
   if [[ "${mise_action_steps}" -eq 0 ]]; then
     continue
   fi
