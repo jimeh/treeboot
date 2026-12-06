@@ -118,9 +118,8 @@ pub(crate) fn copy_should_reject_unknown_posix_class_ignore_before_side_effects(
         .args(["copy", ".env", "shared", "--ignore", "x[[:bogus:]]"])
         .current_dir(repo.worktree_path())
         .assert()
-        .failure()
-        .stderr(predicate::str::contains("invalid ignore pattern"))
-        .stderr(predicate::str::contains("[:bogus:]"));
+        .code(1)
+        .stderr(predicate::str::contains("x[[:bogus:]]"));
 
     assert!(!repo.worktree_path().join(".env").exists());
     assert!(!repo.worktree_path().join("shared").exists());

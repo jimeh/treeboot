@@ -1923,14 +1923,33 @@ negated pattern is re-included. Because operation-local `ignore` patterns come
 after `default_ignore`, an operation-local `!` pattern can re-include a path
 ignored by the top-level defaults.
 
-A bracket expression such as `[abc]`, `[a-z]`, or `[!0-9]` matches one
-character. Its members are single characters and ranges written as two
-characters joined by `-`. A leading `!` or `^` negates the expression so that it
-matches one character that is not a member. A `]` immediately after the opening
+Unescaped trailing spaces are removed from a pattern, as in Git, while a
+trailing tab or any other trailing whitespace character stays part of the
+pattern. For example, `guard` followed by a space matches `guard`, while `guard`
+followed by a `\` and a space matches only `guard` followed by a space. `guard`
+followed by a tab, written `"guard\t"` in TOML, matches only a name that ends in
+a tab. A pattern that is only `!` has nothing after the negation marker and
+matches nothing, so `["*", "!"]` still ignores every path.
+
+Matching compares the bytes of each path's UTF-8 encoding. `?` matches exactly
+one byte other than `/`, so a non-ASCII character, which occupies several bytes,
+needs one `?` per byte: `/d??` matches `dé`, but `/b?` does not match `bé`.
+
+A bracket expression such as `[abc]`, `[a-z]`, or `[!0-9]` matches exactly one
+byte. Its members are single characters, ranges written as two characters joined
+by `-`, and named classes. A leading `!` or `^` negates the expression so that
+it matches one byte that is not a member. A `]` immediately after the opening
 `[`, or after the negation marker, is a member rather than the end of the
-expression. A bracket expression never matches `/`, even when negated, so it
-cannot join path segments: the anchored pattern `/a[!x]c` matches `abc` but not
-`a/c`.
+expression. A `-` is a member when it comes first, after the negation marker, or
+last before the closing `]`. A bracket expression never matches `/`, even when
+negated, so it cannot join path segments: the anchored pattern `/a[!x]c` matches
+`abc` but not `a/c`.
+
+A non-ASCII member contributes each byte of its UTF-8 encoding as a separate
+member, so `/c[é]` does not match `cé`, but `/c[é][é]` does, and `/a[^x]?`
+matches `aé`. In a range, a non-ASCII start contributes its last byte as the
+range start and its other bytes as members, and a non-ASCII end contributes its
+first byte as the range end and its other bytes as members.
 
 Inside a bracket expression, `[:name:]` adds every character of a POSIX named
 class. Class names are case-sensitive and every class contains ASCII characters
@@ -1952,39 +1971,54 @@ only:
 | `xdigit` | `0`-`9`, `A`-`F`, `a`-`f`               |
 
 For example, `item[[:digit:]].txt` matches `item7.txt` but not `itemx.txt`, and
-`[^[:space:]]` matches one character that is neither ASCII whitespace nor `/`.
+`[^[:space:]]` matches one byte that is neither ASCII whitespace nor `/`.
 Outside a bracket expression, `[:digit:]` is itself an ordinary bracket
 expression whose members are `:`, `d`, `i`, `g`, and `t`.
 
-A named class with any other name is a file operation validation error, reported
-before any side effects, and the error identifies the class. Implementations
-find named classes by scanning each pattern that is not a comment from left to
-right. This scan only decides which `[:name:]` sequences are named classes; it
-does not define how the rest of a pattern matches.
+Each of the following bracket-expression constructs is a file operation
+validation error, reported before any side effects, and the error identifies the
+pattern:
+
+- A named class with any name other than those in the table.
+- A `\` anywhere inside a bracket expression. Outside a bracket expression, `\`
+  still escapes the next character.
+- A `-` that follows a range or named class and precedes a character other than
+  `]`, as in `[a-c-e]` or `[[:digit:]-z]`. After a range or named class, a `-`
+  is valid only as the last member, as in `[a-c-]` or `[[:digit:]-]`.
+- An unclosed bracket expression: an unescaped `[` that opens a bracket
+  expression with no closing `]`, as in `x[abc` or `x[]`. Write a literal `[` as
+  `\[`.
+
+Implementations find these constructs by scanning each pattern that is not a
+comment from left to right, one character at a time. This scan only decides
+which constructs are rejected; it does not define how the rest of a pattern
+matches.
 
 - Outside a bracket expression, `\` escapes the next character, and an unescaped
   `[` opens a bracket expression.
-- Inside a bracket expression, a leading `!` or `^` is skipped, and the next
-  character is a member even when it is `]`. After that, a `\` and the character
-  after it are skipped together as one member, and the expression ends at the
-  next `]` that no other rule consumes.
+- Inside a bracket expression, a leading `!` or `^` is skipped. The next
+  character never ends the expression; a `]` there is a member, and the other
+  rules still apply to it. After that, the expression ends at the next `]` that
+  no other rule consumes.
 - A `-` that follows a single-character member and precedes a character other
-  than `]` forms a range. The character after the `-`, escaped or not, is the
-  range end, so a `[` in that position never starts a named class.
+  than `]` forms a range. The whole character after the `-` is the range end, so
+  a `[` in that position never starts a named class, and in `[a-é-ê]` the second
+  `-` follows the range `a-é`. Any other `-` is a single-character member,
+  except where the `-` rejection above applies.
 - A `[:` inside a bracket expression starts a named class only when the first
   `]` after it immediately follows a `:` that is not the colon of the `[:`
   itself. The name is the text between `[:` and that `:]`, and scanning resumes
-  after the `]`. Otherwise the `[` is an ordinary member.
+  after the `]`. Otherwise the `[` is a single-character member.
 
 Under these rules, `[[:]` and `[[:a]b:]]` contain no named class and are valid,
 as is `\[[:bogus:]]`, whose escaped `[` does not open a bracket expression.
-`[[:bogus:]]`, `x[a[:bogus:]b]`, the empty name in `[[::]]`, and the uppercase
-`[[:DIGIT:]]` are validation errors. A pattern is rejected for an unknown name
-even when its bracket expression is never closed, as in `[[:bogus:]`.
+`[[:bogus:]]`, `x[a[:bogus:]b]`, the empty name in `[[::]]`, the uppercase
+`[[:DIGIT:]]`, `[\[:digit:]]`, `[a-c-e]`, `[[:digit:]-z]`, and the unclosed
+`[[:bogus:]` are validation errors.
 
-A pattern that cannot be parsed as a glob, or that names an unknown POSIX class,
-is a file operation validation error, reported before any side effects. Unlike
-Git, treeboot does not silently skip malformed patterns.
+A pattern that cannot be parsed as a glob, or that uses a rejected bracket
+expression construct, is a file operation validation error, reported before any
+side effects. Unlike Git, treeboot does not silently skip malformed patterns.
 
 Normalized file operations expose the effective merged ignore list in their
 `ignore` field. Normalized config output also preserves `default_ignore` as a
@@ -2043,9 +2077,9 @@ beginning with `!`, blank or whitespace-only patterns, and `#` comment lines are
 validation errors in include lists; exclusion belongs to `ignore`. The `\!` and
 `\#` escapes remain valid and match literal leading `!` or `#` characters in
 file names. As with ignore patterns, an include pattern that cannot be parsed as
-a glob, or that names an unknown POSIX class, is a file operation validation
-error. Because inert entries are rejected, a non-empty include list always
-filters.
+a glob, or that uses a rejected bracket expression construct, is a file
+operation validation error. Because inert entries are rejected, a non-empty
+include list always filters.
 
 A directory that matches an include pattern includes its whole subtree, subject
 to ignore rules. A directory that matches no include pattern is still traversed
