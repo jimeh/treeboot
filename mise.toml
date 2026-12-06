@@ -16,13 +16,13 @@ run_auto_install = true
 # ------------------------------------------------------------------------------
 
 [tools]
-bun = "1.4.2"
+bun = "1.4.3"
 lefthook = "2"
 markdownlint-cli2 = "0"
 pinact = "5"
 sccache = "0"
 "github:colbymchenry/codegraph" = "1"
-"github:jdx/jactionlint" = "1"
+"github:jdx/jactionlint" = "2"
 "github:jimeh/treeboot" = "0"
 shellcheck = "0"
 zizmor = "1"
@@ -282,24 +282,24 @@ depends = ["lint:npm", "npm:test"]
 
 [tasks.coverage]
 description = "Run tests and print Rust coverage summary"
-tools."cargo:cargo-llvm-cov" = "0.9.1"
+tools."cargo:cargo-llvm-cov" = "0.9.2"
 run = "cargo llvm-cov --workspace --all-targets --all-features --locked"
 
 [tasks."coverage:missing"]
 description = "Show uncovered Rust lines"
-tools."cargo:cargo-llvm-cov" = "0.9.1"
+tools."cargo:cargo-llvm-cov" = "0.9.2"
 run = "cargo llvm-cov --workspace --all-targets --all-features --locked --summary-only --show-missing-lines"
 
 # Validation
 
 [tasks."audit:deps"]
 description = "Audit Rust dependencies for security vulnerabilities"
-tools."cargo:cargo-audit" = "0.22.2"
+tools."cargo:cargo-audit" = "0.23.0"
 run = "cargo audit --file Cargo.lock"
 
 [tasks."audit:deps:ci"]
 description = "Audit Rust dependencies with the prebuilt CI binary"
-tools."github:RustSec/rustsec[exe=cargo-audit,matching=musl,matching_regex=^cargo-audit-,version_prefix=cargo-audit/v]" = "0.22.2"
+tools."github:RustSec/rustsec[os=linux/x64,matching=musl,matching_regex=^cargo-audit-,version_prefix=cargo-audit/v]" = "0.23.0"
 run = "cargo audit --file Cargo.lock"
 
 [tasks.check]
@@ -338,7 +338,8 @@ run = "bash scripts/show-sccache-stats.sh"
 
 [tasks.msrv]
 description = "Check Rust MSRV compatibility"
-run = "mise exec rust@1.96.0 -- cargo check --locked"
+tools.rust = "1.96.0"
+run = "cargo check --locked"
 
 [tasks."harness:check"]
 description = "Check repo harness invariants"
@@ -346,8 +347,8 @@ run = "scripts/check-harness.sh"
 
 [tasks.doctor]
 description = "Check required local tools"
-tools."cargo:cargo-audit" = "0.22.2"
-tools."cargo:cargo-llvm-cov" = "0.9.1"
+tools."cargo:cargo-audit" = "0.23.0"
+tools."cargo:cargo-llvm-cov" = "0.9.2"
 run = [
   "git --version",
   "bun --version",
@@ -363,7 +364,7 @@ run = [
 
 [tasks."actions:lint:jactionlint"]
 description = "Lint GitHub Actions workflow syntax"
-run = "jactionlint -shellcheck shellcheck"
+run = "jactionlint --shellcheck shellcheck"
 
 [tasks."actions:lint:pinact"]
 description = "Verify GitHub Actions are pinned"
@@ -399,13 +400,13 @@ scripts/package-config-schema.sh dist
 
 [tasks."release:cross:build"]
 description = "Build a release binary with cross"
-tools."github:cross-rs/cross[exe=cross,matching=musl,matching_regex=^cross-]" = "0.2.5"
+tools."github:cross-rs/cross[os=linux/x64,matching=musl,matching_regex=^cross-]" = "0.2.5"
 usage = 'arg "target"'
 run = 'cross build -p treeboot --locked --release --target "${usage_target}"'
 
 [tasks."release:cross:test"]
 description = "Smoke-test the CLI with cross"
-tools."github:cross-rs/cross[exe=cross,matching=musl,matching_regex=^cross-]" = "0.2.5"
+tools."github:cross-rs/cross[os=linux/x64,matching=musl,matching_regex=^cross-]" = "0.2.5"
 usage = 'arg "target"'
 run = '''
 cross test \

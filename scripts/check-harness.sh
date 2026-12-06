@@ -182,6 +182,32 @@ if ! awk '$0 == "      - run: mise run audit:deps:ci" { found = 1 } END { exit !
   fail ".github/workflows/ci.yml must run the prebuilt cargo-audit task"
 fi
 
+ci_mise_versions=""
+for workflow in .github/workflows/*.yml; do
+  mise_action_steps="$(grep -c 'uses: jdx/mise-action@' "${workflow}" || true)"
+  if [[ "${mise_action_steps}" -eq 0 ]]; then
+    continue
+  fi
+  # shellcheck disable=SC2016 # Matches the literal workflow expression.
+  pinned_steps="$(grep -cF 'version: ${{ env.CI_MISE_VERSION }}' "${workflow}" || true)"
+  if [[ "${pinned_steps}" -ne "${mise_action_steps}" ]]; then
+    fail "${workflow} must pin every jdx/mise-action step to env.CI_MISE_VERSION"
+  fi
+  workflow_mise_version="$(
+    sed -nE 's/^  CI_MISE_VERSION: "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' "${workflow}"
+  )"
+  if [[ -z "${workflow_mise_version}" ]]; then
+    fail "${workflow} must set a workflow-level CI_MISE_VERSION: \"X.Y.Z\""
+  fi
+  ci_mise_versions+="${workflow_mise_version}"$'\n'
+  if ! grep -qx '  MISE_LOCKED: "1"' "${workflow}"; then
+    fail "${workflow} must set a workflow-level MISE_LOCKED: \"1\""
+  fi
+done
+if [[ "$(printf '%s' "${ci_mise_versions}" | sort -u | grep -c .)" -gt 1 ]]; then
+  fail "workflows using jdx/mise-action must agree on CI_MISE_VERSION"
+fi
+
 for github_tool in RustSec/rustsec cross-rs/cross; do
   if ! locked_tool_downloads_have_checksums "github:${github_tool}"; then
     fail "mise.lock must checksum every github:${github_tool} download"
