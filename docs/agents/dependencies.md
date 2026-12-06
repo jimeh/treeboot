@@ -41,7 +41,10 @@ dependencies for small wrappers around the standard library.
 - `process-wrap` gives `treeboot-spec`'s local runner a Windows Job Object child
   handle. Its `JobObject` wrapper suspends the candidate until assignment, then
   terminates the complete job on timeout even if the candidate's leader has
-  already exited.
+  already exited. Since process-wrap 11, its `try_wait` and `wait` report
+  completion only after every process in the job has exited, so a Windows
+  invocation stays running while descendants outlive the leader, until they exit
+  or its deadline passes.
 - `markdown` belongs in `tools/release-helper` so release-note extraction can
   identify changelog sections structurally while preserving source Markdown.
 - `zip` belongs in `tools/release-helper` so Windows release archives do not
