@@ -42,6 +42,8 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
           permission-statuses: write
+          # CI_MISE_VERSION updates change files under .github/workflows/.
+          permission-workflows: write
 
       - uses: renovatebot/github-action@1376d90bcd3a4d4e7393ae762eea56ac684aee38 # v48.0.0
         env:

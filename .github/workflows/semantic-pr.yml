@@ -1,8 +1,7 @@
 name: semantic-pr
 
-on: # zizmor: ignore[dangerous-triggers] metadata-only PR title check
-  # No checkout or untrusted code execution.
-  pull_request_target:
+on:
+  pull_request:
     types:
       - opened
       - edited
@@ -25,8 +24,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      # The sticky title comment needs write access; the job never checks out
-      # or runs pull request code.
+      # The sticky title comment needs write access. Fork pull requests always
+      # get a read-only token, so the comment steps skip them.
       pull-requests: write # zizmor: ignore[excessive-permissions]
     steps:
       - id: lint_pr_title
@@ -35,7 +34,10 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Comment on invalid PR title
-        if: always() && (steps.lint_pr_title.outputs.error_message != null)
+        if: >-
+          always() &&
+          steps.lint_pr_title.outputs.error_message != null &&
+          github.event.pull_request.head.repo.full_name == github.repository
         uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
         with:
           header: pr-title-lint-error
@@ -53,7 +55,9 @@ jobs:
             ```
 
       - name: Remove PR title lint comment
-        if: ${{ steps.lint_pr_title.outputs.error_message == null }}
+        if: >-
+          steps.lint_pr_title.outputs.error_message == null &&
+          github.event.pull_request.head.repo.full_name == github.repository
         uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
         with:
           header: pr-title-lint-error

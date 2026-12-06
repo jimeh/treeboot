@@ -361,7 +361,10 @@ work. Lefthook checks staged Markdown files through
   misleading `repository-changed` branch error. A `custom.regex` manager keeps
   the workflow-level `CI_MISE_VERSION` pin in the monthly mise tools group, and
   a package rule disables updates for the `msrv` task's Rust so MSRV changes
-  stay deliberate.
+  stay deliberate. Because that pin lives in `.github/workflows/`, the token
+  also requests workflows write permission, which the release bot app and its
+  installation must grant; GitHub rejects an app's commits to workflow files
+  without it, and token creation fails if the installation lacks it.
 - Mise-managed tools use a 7-day release-age cooldown and checked-in
   `mise.lock`; use a narrow override only for urgent security or CI-maintenance
   updates.
