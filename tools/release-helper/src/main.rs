@@ -695,7 +695,11 @@ mod tests {
 
         let archive = File::open(dist_dir.join("treeboot-x86_64-pc-windows-msvc.zip")).unwrap();
         let mut zip = zip::ZipArchive::new(archive).unwrap();
-        let mut names = zip.file_names().map(str::to_owned).collect::<Vec<String>>();
+        let mut names = zip
+            .file_names()
+            .map(|name| name.map(|name| name.into_owned()))
+            .collect::<Result<Vec<String>, _>>()
+            .unwrap();
         names.sort();
         assert_eq!(
             names,
