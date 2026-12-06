@@ -180,7 +180,7 @@ async function smokeInstall(
     if (environment === undefined) {
       throw new Error("Bun launcher environment was not isolated");
     }
-    await assertMissingLocalBunShimFails(directory, localShims, environment);
+    await assertMissingLocalBunInstallFails(directory, localShims, environment);
   }
 }
 
@@ -203,16 +203,23 @@ function isolatedBunEnvironment(
   return environment;
 }
 
-async function assertMissingLocalBunShimFails(
+async function assertMissingLocalBunInstallFails(
   directory: string,
   localShims: readonly string[],
   environment: Record<string, string | undefined>,
 ): Promise<void> {
-  const disabledShims = localShims.map((path) => `${path}.disabled`);
-  for (const [index, path] of localShims.entries()) {
-    await rename(path, disabledShims[index]!);
-  }
+  // Bun 1.4.4 and later run an installed package's `bin` entry when its
+  // `.bin` shim is missing, so hide the facade package along with the shims.
+  const localInstall = [
+    ...localShims,
+    join(directory, "node_modules", facadePackageName),
+  ];
+  const hidden: string[] = [];
   try {
+    for (const path of localInstall) {
+      await rename(path, `${path}.disabled`);
+      hidden.push(path);
+    }
     const child = Bun.spawn(
       [process.execPath, "x", "--no-install", "treeboot", "--version"],
       { cwd: directory, env: environment, stderr: "pipe", stdout: "pipe" },
@@ -220,15 +227,15 @@ async function assertMissingLocalBunShimFails(
     const status = await child.exited;
     if (status === 0) {
       throw new Error(
-        "Bun launcher resolved treeboot after every local shim was disabled",
+        "Bun launcher resolved treeboot with the local install hidden",
       );
     }
     console.log(
-      "Bun launcher rejected global fallback with every local shim disabled",
+      "Bun launcher rejected global fallback with the local install hidden",
     );
   } finally {
-    for (const [index, path] of localShims.entries()) {
-      await rename(disabledShims[index]!, path);
+    for (const path of hidden) {
+      await rename(`${path}.disabled`, path);
     }
   }
 }
