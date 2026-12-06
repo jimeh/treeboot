@@ -198,6 +198,7 @@ count_unpinned_mise_action_steps() {
       is_mise = 0
       pinned = 0
     }
+    { sub(/\r$/, "") }
     /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
     {
       match($0, /^ */)
