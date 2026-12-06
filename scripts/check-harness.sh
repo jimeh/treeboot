@@ -261,14 +261,17 @@ for workflow in .github/workflows/*.yml .github/workflows/*.yaml; do
   if [[ "${unpinned_steps}" -ne 0 ]]; then
     fail "${workflow} must pin every jdx/mise-action step to env.CI_MISE_VERSION"
   fi
+  # Drop carriage returns so CRLF workflows match like the step counter does.
+  workflow_text="$(tr -d '\r' <"${workflow}")"
   workflow_mise_version="$(
-    sed -nE 's/^  CI_MISE_VERSION: "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' "${workflow}"
+    printf '%s\n' "${workflow_text}" |
+      sed -nE 's/^  CI_MISE_VERSION: "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p'
   )"
   if [[ -z "${workflow_mise_version}" ]]; then
     fail "${workflow} must set a workflow-level CI_MISE_VERSION: \"X.Y.Z\""
   fi
   ci_mise_versions+="${workflow_mise_version}"$'\n'
-  if ! grep -qx '  MISE_LOCKED: "1"' "${workflow}"; then
+  if [[ $'\n'"${workflow_text}"$'\n' != *$'\n  MISE_LOCKED: "1"\n'* ]]; then
     fail "${workflow} must set a workflow-level MISE_LOCKED: \"1\""
   fi
 done
