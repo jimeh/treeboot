@@ -16,7 +16,7 @@ run_auto_install = true
 # ------------------------------------------------------------------------------
 
 [tools]
-bun = "1.4.3"
+bun = "1.4.5"
 lefthook = "2"
 markdownlint-cli2 = "0"
 pinact = "5"
