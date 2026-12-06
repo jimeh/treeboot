@@ -12,6 +12,7 @@ impl PathIgnoreRules {
     pub(crate) fn new(root: &Path, patterns: &[String]) -> Result<Self, ignore::Error> {
         let mut builder = ignore::gitignore::GitignoreBuilder::new(root);
         for pattern in patterns {
+            reject_unknown_posix_classes(pattern)?;
             builder.add_line(None, pattern)?;
         }
         let matcher = builder.build()?;
@@ -30,6 +31,101 @@ impl PathIgnoreRules {
     pub(crate) fn is_ignored(&self, relative: &Path, is_dir: bool) -> bool {
         self.matcher.matched(relative, is_dir).is_ignore()
     }
+}
+
+/// POSIX character class names recognized inside bracket expressions.
+const POSIX_CLASS_NAMES: [&str; 12] = [
+    "alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space",
+    "upper", "xdigit",
+];
+
+/// Rejects a pattern whose bracket expression names an unknown POSIX
+/// character class, such as `[[:bogus:]]`.
+///
+/// Git's wildmatch treats an unknown `[:name:]` as malformed, so the pattern
+/// matches nothing, while the glob compiler silently reads its `[` as a
+/// literal. The scan follows wildmatch: `\` escapes the next character, a
+/// leading `!` or `^` negates, a `]` right after the opening (and any
+/// negation) is a member, a `[` that ends a range is a member, and `[:` starts
+/// a named class only when the first `]` after it directly follows a `:`
+/// other than the one in `[:`.
+fn reject_unknown_posix_classes(pattern: &str) -> Result<(), ignore::Error> {
+    // Comment lines are not patterns; the gitignore builder skips them.
+    if pattern.starts_with('#') {
+        return Ok(());
+    }
+
+    let bytes = pattern.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        index = match bytes[index] {
+            b'\\' => index + 2,
+            b'[' => scan_bracket_expression(pattern, index + 1)?,
+            _ => index + 1,
+        };
+    }
+
+    Ok(())
+}
+
+/// Scans a bracket expression whose members start at `start` and returns the
+/// index just past its closing `]`, or the pattern length when it is unclosed.
+fn scan_bracket_expression(pattern: &str, start: usize) -> Result<usize, ignore::Error> {
+    let bytes = pattern.as_bytes();
+    let mut index = start;
+    if matches!(bytes.get(index), Some(b'!' | b'^')) {
+        index += 1;
+    }
+    let first = index;
+    // Whether the previous member can start a range, as wildmatch's `prev_ch`.
+    let mut range_start = false;
+
+    while let Some(&byte) = bytes.get(index) {
+        match byte {
+            b']' if index != first => return Ok(index + 1),
+            b'\\' => {
+                index += 2;
+                range_start = true;
+            }
+            b'-' if range_start && bytes.get(index + 1).is_some_and(|&next| next != b']') => {
+                let end = index + 1;
+                index = if bytes[end] == b'\\' {
+                    end + 2
+                } else {
+                    end + 1
+                };
+                range_start = false;
+            }
+            b'[' if bytes.get(index + 1) == Some(&b':') => {
+                let name_start = index + 2;
+                let class_end = bytes[name_start..]
+                    .iter()
+                    .position(|&next| next == b']')
+                    .map(|offset| name_start + offset)
+                    .filter(|&close| close > name_start && bytes[close - 1] == b':');
+                if let Some(close) = class_end {
+                    let name = &pattern[name_start..close - 1];
+                    if !POSIX_CLASS_NAMES.contains(&name) {
+                        return Err(ignore::Error::Glob {
+                            glob: Some(pattern.to_owned()),
+                            err: format!("unknown POSIX character class `[:{name}:]`"),
+                        });
+                    }
+                    index = close + 1;
+                    range_start = false;
+                } else {
+                    index += 1;
+                    range_start = true;
+                }
+            }
+            _ => {
+                index += 1;
+                range_start = true;
+            }
+        }
+    }
+
+    Ok(bytes.len())
 }
 
 /// Why an include pattern is rejected during validation.
@@ -103,6 +199,7 @@ impl PathIncludeRules {
     pub(crate) fn new(root: &Path, patterns: &[String]) -> Result<Self, ignore::Error> {
         let mut builder = ignore::gitignore::GitignoreBuilder::new(root);
         for pattern in patterns {
+            reject_unknown_posix_classes(pattern)?;
             builder.add_line(None, pattern)?;
         }
         let matcher = builder.build()?;
@@ -355,6 +452,113 @@ mod tests {
             .expect_err("invalid glob should fail");
 
         assert!(error.to_string().contains("{a,b"));
+    }
+
+    #[test]
+    fn posix_class_scan_should_accept_known_classes_and_non_class_sequences() {
+        let accepted = [
+            // Every recognized class name, alone and negated with either marker.
+            "x[[:alnum:]]",
+            "x[[:alpha:]]",
+            "x[[:blank:]]",
+            "x[[:cntrl:]]",
+            "x[[:digit:]]",
+            "x[[:graph:]]",
+            "x[[:lower:]]",
+            "x[[:print:]]",
+            "x[[:punct:]]",
+            "x[[:space:]]",
+            "x[[:upper:]]",
+            "x[[:xdigit:]]",
+            "[![:digit:]]",
+            "[^[:digit:]]",
+            "[[:digit:]a-f]",
+            // Escaped brackets never open a bracket expression or a class.
+            r"\[[:bogus:]]",
+            r"[\[:bogus:]]",
+            // A class only exists inside a bracket expression.
+            "[:digit:]",
+            // `[:` without a closing `:]` is an ordinary member.
+            "[[:]",
+            "[[:a]b:]]",
+            // A `[` that ends a range is a member, not a class start.
+            "[a-[:bogus:]]",
+            // A leading `]` is a member, so the class sits inside the bracket.
+            "[][:digit:]]",
+            // `[]]` closes before `[:bogus:]`, which is a top-level bracket.
+            "[]][:bogus:]]",
+            // Comment lines are not patterns.
+            "#[[:bogus:]]",
+            // Unclosed brackets without a class keep their existing handling.
+            "x[abc",
+            "x[[:digit:]",
+        ];
+        for pattern in accepted {
+            assert!(
+                reject_unknown_posix_classes(pattern).is_ok(),
+                "`{pattern}` should be accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn posix_class_scan_should_reject_unknown_class_names() {
+        let rejected = [
+            ("[[::]]", "[::]"),
+            ("[[:DIGIT:]]", "[:DIGIT:]"),
+            ("[[:bogus:]]", "[:bogus:]"),
+            ("![[:bogus:]]", "[:bogus:]"),
+            ("[![:bogus:]]", "[:bogus:]"),
+            ("x[a[:bogus:]b]", "[:bogus:]"),
+            ("[[:bogus:]", "[:bogus:]"),
+            (r"[\][:bogus:]]", "[:bogus:]"),
+            ("[][:bogus:]]", "[:bogus:]"),
+            ("[[:digit:]-[:bogus:]]", "[:bogus:]"),
+            ("ok[[:digit:]]/[[:nope:]]", "[:nope:]"),
+        ];
+        for (pattern, class) in rejected {
+            let error = reject_unknown_posix_classes(pattern)
+                .expect_err(&format!("`{pattern}` should be rejected"));
+            let message = error.to_string();
+            assert!(
+                message.contains(&format!("unknown POSIX character class `{class}`")),
+                "`{pattern}` error should name `{class}`: {message}"
+            );
+            assert!(
+                message.contains(pattern),
+                "`{pattern}` error should name the pattern: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn path_rules_should_reject_unknown_posix_classes() {
+        let patterns = [String::from("tmp"), String::from("x[[:bogus:]]")];
+
+        let ignore_error = PathIgnoreRules::new(Path::new("shared"), &patterns)
+            .expect_err("unknown class should fail ignore rules");
+        let include_error = PathIncludeRules::new(Path::new("shared"), &patterns)
+            .expect_err("unknown class should fail include rules");
+
+        for error in [ignore_error, include_error] {
+            assert_eq!(
+                error.to_string(),
+                "error parsing glob 'x[[:bogus:]]': unknown POSIX character class `[:bogus:]`"
+            );
+        }
+    }
+
+    #[test]
+    fn path_rules_should_match_posix_classes_without_crossing_separators() {
+        let rules = rules(&["item[[:digit:]].txt", "/a[!x]c", "/d[[:punct:]]e"]);
+
+        assert!(rules.is_ignored(Path::new("item7.txt"), false));
+        assert!(!rules.is_ignored(Path::new("itemx.txt"), false));
+        assert!(rules.is_ignored(Path::new("abc"), false));
+        assert!(!rules.is_ignored(Path::new("axc"), false));
+        assert!(!rules.is_ignored(Path::new("a/c"), false));
+        assert!(rules.is_ignored(Path::new("d-e"), false));
+        assert!(!rules.is_ignored(Path::new("d/e"), false));
     }
 
     #[test]

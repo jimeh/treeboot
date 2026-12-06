@@ -84,6 +84,10 @@ option structs and prints core output events._
 - Bounds the CLI's best-effort candidate metadata probe by time and retained
   bytes. Local runner capture limits keep draining both process pipes and report
   excess output as a typed runner error.
+- Completes a local invocation on Unix once the process-group leader has exited
+  and its output pipes have closed, killing the group on timeout. On Windows, it
+  completes only when every process in the candidate's Job Object has exited,
+  terminating the whole job on timeout.
 - Reports candidate assertion failures as failed cases, fixture subprocess
   failures as infrastructure errors prefixed with `fixture setup failed:`, and
   bounded process overruns as timed-out cases.
@@ -458,7 +462,7 @@ validation and file-operation execution._
 | `file_planning.rs`   | Planning concrete filesystem actions from validated file operations.                                                                                                             | Config semantics, CLI argument validation, action summary modeling, output lifecycle, or mutation execution. |
 | `file_execution.rs`  | Executing planned file-action groups and emitting compact/verbose file-operation output events.                                                                                  | Planning filesystem actions or low-level filesystem helper implementation.                                   |
 | `file_system.rs`     | Low-level filesystem inspection, comparison, metadata, writable-parent, copy, symlink, delete helpers, and permission-denied ownership warnings for file planning and execution. | File-operation policy, action grouping, or output lifecycle.                                                 |
-| `path_filter.rs`     | Compiling and matching copy/sync include and ignore path rules, include viability pruning, and include-oriented source scans.                                                    | Config parsing, validation policy, or filesystem mutation.                                                   |
+| `path_filter.rs`     | Compiling and matching copy/sync include and ignore path rules, rejecting unknown POSIX class names, include viability pruning, and include-oriented source scans.               | Config parsing, validation policy, or filesystem mutation.                                                   |
 | `runtime.rs`         | Environment/config/CLI runtime policy precedence and conversion to validation options.                                                                                           | Config parsing, Git discovery, or side effects.                                                              |
 | `validation.rs`      | Bootstrap and teardown plans, shared command planning, complete-config phase validation, path and environment boundary checks, and plan warnings.                                | Parsing or filesystem mutation.                                                                              |
 | `worktree_id.rs`     | Stable path-derived compact ID and readable slug derivation: recognizers, sanitization, SHA-256, Crockford encoding, and truncation.                                             | Config parsing, Git discovery, or CLI presentation.                                                          |

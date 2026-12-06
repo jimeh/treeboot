@@ -1,4 +1,4 @@
-# treeboot Specification v2.6.0
+# treeboot Specification v2.7.0
 
 A portable worktree lifecycle helper that lets every coding agent, editor, and
 orchestration tool run the same repo-local bootstrap and teardown commands.
@@ -1915,17 +1915,76 @@ preserved by default when they are safe.
 `default_ignore` is an ordered top-level list of path patterns prepended to
 every `copy` and `sync` operation's effective ignore list. `ignore` is an
 ordered list of operation-local path patterns appended after `default_ignore`.
-Patterns use gitignore-style syntax, including `*`, `?`, `**`, character
-classes, trailing slash directory matches, comments, escaped metacharacters, and
-`!` negation. Later matching patterns override earlier matching patterns. A path
-matched by a non-negated pattern is ignored. A path matched by a later negated
-pattern is re-included. Because operation-local `ignore` patterns come after
-`default_ignore`, an operation-local `!` pattern can re-include a path ignored
-by the top-level defaults.
+Patterns use gitignore-style syntax, including `*`, `?`, `**`, bracket
+expressions, trailing slash directory matches, comments, escaped metacharacters,
+and `!` negation. Later matching patterns override earlier matching patterns. A
+path matched by a non-negated pattern is ignored. A path matched by a later
+negated pattern is re-included. Because operation-local `ignore` patterns come
+after `default_ignore`, an operation-local `!` pattern can re-include a path
+ignored by the top-level defaults.
 
-A pattern that cannot be parsed as a glob is a file operation validation error,
-reported before any side effects. Unlike Git, treeboot does not silently skip
-malformed patterns.
+A bracket expression such as `[abc]`, `[a-z]`, or `[!0-9]` matches one
+character. Its members are single characters and ranges written as two
+characters joined by `-`. A leading `!` or `^` negates the expression so that it
+matches one character that is not a member. A `]` immediately after the opening
+`[`, or after the negation marker, is a member rather than the end of the
+expression. A bracket expression never matches `/`, even when negated, so it
+cannot join path segments: the anchored pattern `/a[!x]c` matches `abc` but not
+`a/c`.
+
+Inside a bracket expression, `[:name:]` adds every character of a POSIX named
+class. Class names are case-sensitive and every class contains ASCII characters
+only:
+
+| Class    | Characters                              |
+| -------- | --------------------------------------- |
+| `alnum`  | `0`-`9`, `A`-`Z`, `a`-`z`               |
+| `alpha`  | `A`-`Z`, `a`-`z`                        |
+| `blank`  | U+0009 tab and U+0020 space             |
+| `cntrl`  | U+0000 through U+001F, and U+007F       |
+| `digit`  | `0`-`9`                                 |
+| `graph`  | U+0021 `!` through U+007E `~`           |
+| `lower`  | `a`-`z`                                 |
+| `print`  | U+0020 space through U+007E `~`         |
+| `punct`  | `!`-`/`, `:`-`@`, `[`-`` ` ``, `{`-`~`  |
+| `space`  | U+0009 through U+000D, and U+0020 space |
+| `upper`  | `A`-`Z`                                 |
+| `xdigit` | `0`-`9`, `A`-`F`, `a`-`f`               |
+
+For example, `item[[:digit:]].txt` matches `item7.txt` but not `itemx.txt`, and
+`[^[:space:]]` matches one character that is neither ASCII whitespace nor `/`.
+Outside a bracket expression, `[:digit:]` is itself an ordinary bracket
+expression whose members are `:`, `d`, `i`, `g`, and `t`.
+
+A named class with any other name is a file operation validation error, reported
+before any side effects, and the error identifies the class. Implementations
+find named classes by scanning each pattern that is not a comment from left to
+right. This scan only decides which `[:name:]` sequences are named classes; it
+does not define how the rest of a pattern matches.
+
+- Outside a bracket expression, `\` escapes the next character, and an unescaped
+  `[` opens a bracket expression.
+- Inside a bracket expression, a leading `!` or `^` is skipped, and the next
+  character is a member even when it is `]`. After that, a `\` and the character
+  after it are skipped together as one member, and the expression ends at the
+  next `]` that no other rule consumes.
+- A `-` that follows a single-character member and precedes a character other
+  than `]` forms a range. The character after the `-`, escaped or not, is the
+  range end, so a `[` in that position never starts a named class.
+- A `[:` inside a bracket expression starts a named class only when the first
+  `]` after it immediately follows a `:` that is not the colon of the `[:`
+  itself. The name is the text between `[:` and that `:]`, and scanning resumes
+  after the `]`. Otherwise the `[` is an ordinary member.
+
+Under these rules, `[[:]` and `[[:a]b:]]` contain no named class and are valid,
+as is `\[[:bogus:]]`, whose escaped `[` does not open a bracket expression.
+`[[:bogus:]]`, `x[a[:bogus:]b]`, the empty name in `[[::]]`, and the uppercase
+`[[:DIGIT:]]` are validation errors. A pattern is rejected for an unknown name
+even when its bracket expression is never closed, as in `[[:bogus:]`.
+
+A pattern that cannot be parsed as a glob, or that names an unknown POSIX class,
+is a file operation validation error, reported before any side effects. Unlike
+Git, treeboot does not silently skip malformed patterns.
 
 Normalized file operations expose the effective merged ignore list in their
 `ignore` field. Normalized config output also preserves `default_ignore` as a
@@ -1984,8 +2043,9 @@ beginning with `!`, blank or whitespace-only patterns, and `#` comment lines are
 validation errors in include lists; exclusion belongs to `ignore`. The `\!` and
 `\#` escapes remain valid and match literal leading `!` or `#` characters in
 file names. As with ignore patterns, an include pattern that cannot be parsed as
-a glob is a file operation validation error. Because inert entries are rejected,
-a non-empty include list always filters.
+a glob, or that names an unknown POSIX class, is a file operation validation
+error. Because inert entries are rejected, a non-empty include list always
+filters.
 
 A directory that matches an include pattern includes its whole subtree, subject
 to ignore rules. A directory that matches no include pattern is still traversed

@@ -119,6 +119,20 @@ fn local_runner_timeout_should_cover_output_held_by_descendant_after_leader_exit
 #[test]
 #[cfg(windows)]
 fn local_runner_timeout_should_terminate_job_after_leader_exit() {
+    assert_job_terminated_after_leader_exit(false);
+}
+
+// process-wrap 11 reports a Job Object child as exited only once every process
+// in the job has exited, so a descendant that holds no runner pipe still keeps
+// the invocation running until the deadline terminates the whole job.
+#[test]
+#[cfg(windows)]
+fn local_runner_timeout_should_terminate_job_when_descendant_holds_no_pipes() {
+    assert_job_terminated_after_leader_exit(true);
+}
+
+#[cfg(windows)]
+fn assert_job_terminated_after_leader_exit(descendant_null_stdio: bool) {
     let fixture = tempfile::TempDir::new().expect("fixture directory should be created");
     let held_file = fixture.path().join("descendant-held-file");
     let template = CommandTemplate::with_args(
@@ -130,9 +144,12 @@ fn local_runner_timeout_should_terminate_job_after_leader_exit() {
             "--nocapture",
         ],
     );
-    let invocation = Invocation::new()
+    let mut invocation = Invocation::new()
         .env("TREEBOOT_SPEC_HELD_FILE", &held_file)
         .timeout(Duration::from_secs(5));
+    if descendant_null_stdio {
+        invocation = invocation.env("TREEBOOT_SPEC_DESCENDANT_NULL_STDIO", "1");
+    }
     let started = std::time::Instant::now();
 
     let output = LocalProcessRunner::new(template)
@@ -174,18 +191,24 @@ fn windows_job_leader_helper() {
 
     let held_file = std::env::var_os("TREEBOOT_SPEC_HELD_FILE")
         .expect("held-file path should be provided to leader helper");
-    let _descendant = std::process::Command::new(
+    let mut descendant = std::process::Command::new(
         std::env::current_exe().expect("test executable should resolve"),
-    )
-    .args([
-        "windows_job_descendant_helper",
-        "--exact",
-        "--ignored",
-        "--nocapture",
-    ])
-    .env("TREEBOOT_SPEC_HELD_FILE", &held_file)
-    .spawn()
-    .expect("descendant helper should spawn");
+    );
+    descendant
+        .args([
+            "windows_job_descendant_helper",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("TREEBOOT_SPEC_HELD_FILE", &held_file);
+    if std::env::var_os("TREEBOOT_SPEC_DESCENDANT_NULL_STDIO").is_some() {
+        descendant
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+    }
+    let _descendant = descendant.spawn().expect("descendant helper should spawn");
 
     let held_file = std::path::Path::new(&held_file);
     let readiness_deadline = std::time::Instant::now() + Duration::from_secs(3);

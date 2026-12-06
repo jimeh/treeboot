@@ -174,6 +174,42 @@ copy = ["shared"]
         .stderr(predicate::str::contains("invalid ignore pattern"));
 }
 
+pub(crate) fn check_should_fail_for_unknown_posix_class_patterns() {
+    let repo = git_worktree();
+    std::fs::create_dir_all(repo.root_path().join("shared"))
+        .expect("source directory should be created");
+    let config = repo.worktree_path().join(".treeboot.toml");
+    let cases = [
+        (
+            r#"copy = [{ source = "shared", ignore = ["x[[:bogus:]]"] }]"#,
+            "invalid ignore pattern",
+        ),
+        (
+            r#"
+default_ignore = ["x[[:bogus:]]"]
+copy = ["shared"]
+"#,
+            "invalid ignore pattern",
+        ),
+        (
+            r#"copy = [{ source = "shared", include = ["x[[:bogus:]]"] }]"#,
+            "invalid include pattern",
+        ),
+    ];
+
+    for (contents, diagnostic) in cases {
+        write_file(&config, contents);
+
+        treeboot()
+            .arg("check")
+            .current_dir(repo.worktree_path())
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(diagnostic))
+            .stderr(predicate::str::contains("[:bogus:]"));
+    }
+}
+
 pub(crate) fn check_should_succeed_for_missing_config_unless_strict() {
     let repo = git_worktree();
 
