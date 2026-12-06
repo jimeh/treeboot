@@ -39,6 +39,13 @@ module.exports = {
       matchManagers: ["mise"],
     },
     {
+      allowedVersions: "<1.4.4",
+      description:
+        "Bun 1.4.4+ resolves `bun x --no-install` without a local shim, which fails npm/scripts/smoke-host.ts; see AGENTS.md",
+      matchDepNames: ["bun"],
+      matchManagers: ["mise"],
+    },
+    {
       extractVersion: "^v?(?<version>.+)$",
       matchDepNames: [
         "github:colbymchenry/codegraph",

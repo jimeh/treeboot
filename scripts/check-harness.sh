@@ -182,15 +182,54 @@ if ! awk '$0 == "      - run: mise run audit:deps:ci" { found = 1 } END { exit !
   fail ".github/workflows/ci.yml must run the prebuilt cargo-audit task"
 fi
 
+# Prints "<mise-action steps> <steps without the CI_MISE_VERSION pin>" for one
+# workflow. A step spans its "- " line and every deeper-indented line after it;
+# blank lines and comments are ignored.
+count_unpinned_mise_action_steps() {
+  awk '
+    function finish_step() {
+      if (in_step && is_mise) {
+        steps++
+        if (!pinned) { unpinned++ }
+      }
+      in_step = 0
+      is_mise = 0
+      pinned = 0
+    }
+    /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+    {
+      match($0, /^ */)
+      indent = RLENGTH
+      line = substr($0, indent + 1)
+    }
+    in_step && indent <= step_indent { finish_step() }
+    !in_step && line ~ /^- / {
+      in_step = 1
+      step_indent = indent
+      line = substr(line, 3)
+    }
+    in_step && line ~ /^uses: jdx\/mise-action@/ { is_mise = 1 }
+    in_step && line ~ /^version: [$][{][{] env[.]CI_MISE_VERSION [}][}][[:space:]]*(#.*)?$/ {
+      pinned = 1
+    }
+    END {
+      finish_step()
+      printf "%d %d\n", steps, unpinned
+    }
+  ' "$1"
+}
+
 ci_mise_versions=""
-for workflow in .github/workflows/*.yml; do
-  mise_action_steps="$(grep -c 'uses: jdx/mise-action@' "${workflow}" || true)"
+for workflow in .github/workflows/*.yml .github/workflows/*.yaml; do
+  if [[ ! -f "${workflow}" ]]; then
+    continue
+  fi
+  read -r mise_action_steps unpinned_steps \
+    <<<"$(count_unpinned_mise_action_steps "${workflow}")"
   if [[ "${mise_action_steps}" -eq 0 ]]; then
     continue
   fi
-  # shellcheck disable=SC2016 # Matches the literal workflow expression.
-  pinned_steps="$(grep -cF 'version: ${{ env.CI_MISE_VERSION }}' "${workflow}" || true)"
-  if [[ "${pinned_steps}" -ne "${mise_action_steps}" ]]; then
+  if [[ "${unpinned_steps}" -ne 0 ]]; then
     fail "${workflow} must pin every jdx/mise-action step to env.CI_MISE_VERSION"
   fi
   workflow_mise_version="$(

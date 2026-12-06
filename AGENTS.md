@@ -313,8 +313,9 @@ work. Lefthook checks staged Markdown files through
   `PATH`. Bun install smoke tests must assert the local shim exists and isolate
   `PATH` so a missing package-local `treeboot` cannot false-pass. With Bun 1.4.4
   and 1.4.5, `bun x --no-install treeboot` still succeeds after every local shim
-  is disabled, so `npm/scripts/smoke-host.ts` fails; `mise.toml` holds Bun at
-  1.4.3 until that guard is revisited.
+  is disabled, so `npm/scripts/smoke-host.ts` fails. `mise.toml` holds Bun at
+  1.4.3, and `.github/renovate-mise.config.js` caps Bun below 1.4.4, until that
+  guard is revisited.
 
 - GitHub Actions are pinned and checked with `pinact`. `.pinact.yaml` applies a
   7-day minimum release age to updates and API-backed checks. Pinact does not
