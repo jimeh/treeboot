@@ -7,6 +7,11 @@ updates:
       interval: "monthly"
     cooldown:
       default-days: 7
+    ignore:
+      # Keep Node types on the oldest supported major so code cannot use APIs
+      # missing from the `engines.node >=22` floor in npm/treeboot.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       bun-dependencies:
         patterns: ["*"]
