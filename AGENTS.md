@@ -394,7 +394,9 @@ work. Lefthook checks staged Markdown files through
   without it, and token creation fails if the installation lacks it.
 - `package.json` `packageManager` must name the exact Bun version in `mise.toml`
   and `mise.lock`, so keep `bun` pinned exactly in `mise.toml`;
-  `mise run harness:check` enforces the match. A Renovate `custom.regex` manager
+  `mise run harness:check` enforces the match through
+  `scripts/check-bun-version-sync.sh` and runs its fixture test,
+  `scripts/test-check-bun-version-sync.sh`. A Renovate `custom.regex` manager
   bumps `packageManager` with the same `oven-sh/bun` release lookup as the mise
   manager, so a Bun update lands in the mise tools group with `mise.toml` and
   `mise.lock`. The harness check and the Renovate pattern read only the root
