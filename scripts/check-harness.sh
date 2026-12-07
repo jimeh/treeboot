@@ -291,6 +291,49 @@ while IFS= read -r github_tool; do
   fi
 done < <(sed -nE '/version_prefix=/d; s/^"(github:[^"[]+)(\[[^"]*\])?" = .*/\1/p' mise.toml)
 
+# package.json packageManager must name the Bun that mise installs. Carriage
+# returns are dropped so CRLF checkouts compare like LF ones.
+package_manager="$(
+  tr -d '\r' <package.json |
+    sed -nE 's/^[[:space:]]*"packageManager":[[:space:]]*"([^"]*)".*/\1/p' |
+    head -n 1
+)"
+mise_bun_version="$(
+  tr -d '\r' <mise.toml |
+    awk '
+      /^\[/ { in_tools = ($0 == "[tools]"); next }
+      in_tools && /^bun[[:space:]]*=[[:space:]]*"/ {
+        sub(/^bun[[:space:]]*=[[:space:]]*"/, "")
+        sub(/".*/, "")
+        print
+        exit
+      }
+    '
+)"
+locked_bun_version="$(
+  tr -d '\r' <mise.lock |
+    awk '
+      /^\[/ { in_bun = ($0 == "[[tools.bun]]"); next }
+      in_bun && /^version = "/ {
+        sub(/^version = "/, "")
+        sub(/".*/, "")
+        print
+        exit
+      }
+    '
+)"
+if [[ ! "${package_manager}" =~ ^bun@([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+  fail "package.json packageManager '${package_manager:-<missing>}' must be bun@X.Y.Z matching mise.toml bun '${mise_bun_version}'"
+else
+  package_manager_bun_version="${BASH_REMATCH[1]}"
+  if [[ "${package_manager_bun_version}" != "${mise_bun_version}" ]]; then
+    fail "package.json packageManager bun@${package_manager_bun_version} must match mise.toml bun '${mise_bun_version}'"
+  fi
+  if [[ "${package_manager_bun_version}" != "${locked_bun_version}" ]]; then
+    fail "package.json packageManager bun@${package_manager_bun_version} must match mise.lock [[tools.bun]] version '${locked_bun_version}'"
+  fi
+fi
+
 for crate_license in crates/treeboot/LICENSE crates/treeboot-core/LICENSE crates/treeboot-spec/LICENSE; do
   if ! cmp -s LICENSE "${crate_license}"; then
     fail "${crate_license} must match root LICENSE"

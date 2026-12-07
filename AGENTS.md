@@ -379,6 +379,14 @@ work. Lefthook checks staged Markdown files through
   also requests workflows write permission, which the release bot app and its
   installation must grant; GitHub rejects an app's commits to workflow files
   without it, and token creation fails if the installation lacks it.
+- `package.json` `packageManager` must name the exact Bun version in `mise.toml`
+  and `mise.lock`, so keep `bun` pinned exactly in `mise.toml`;
+  `mise run harness:check` enforces the match. A Renovate `custom.regex` manager
+  bumps `packageManager` with the same `oven-sh/bun` release lookup as the mise
+  manager, so a Bun update lands in the mise tools group with `mise.toml` and
+  `mise.lock`. Dependabot's Bun ecosystem updates only dependency declarations
+  and never edits `packageManager`, so `.github/dependabot.yml` needs no
+  matching rule.
 - Mise-managed tools use a 7-day release-age cooldown and checked-in
   `mise.lock`; use a narrow override only for urgent security or CI-maintenance
   updates.
