@@ -330,16 +330,10 @@ async function isolatedNpmLauncher(
   replaceVariable(environment, "npm_config_prefix", prefixDirectory);
   replaceVariable(environment, "npm_config_cache", cacheDirectory);
 
-  if (runtimeDirectory !== undefined) {
-    return {
-      command: [join(runtimeDirectory, "npx"), "--no-install", "treeboot"],
-      environment,
-    };
-  }
-
-  // `npx.cmd` finds node through its own directory, so Windows cannot relink
-  // the runtime; launch npx from the isolated PATH so no removed entry starts
-  // it, and keep node there for the shim's `node` lookup.
+  // Launch npx from the isolated PATH so no removed entry starts it, and keep
+  // node there for the shim's `node` lookup. On POSIX the private runtime
+  // directory comes first; Windows cannot relink the runtime because `npx.cmd`
+  // finds node through its own directory.
   const npx = Bun.which("npx", { PATH: path });
   const node = Bun.which("node", { PATH: path });
   if (npx === null || node === null) {
@@ -359,7 +353,8 @@ async function isolatedNpmLauncher(
 // isolation drops, and both launchers run the facade's `#!/usr/bin/env node`
 // CLI. Link the real executables into a private directory instead: asking node
 // for its own path sees through version-manager shims, which could re-add tool
-// directories to PATH if linked themselves.
+// directories to PATH if linked themselves. An npx installed elsewhere stays
+// reachable through the isolated PATH.
 async function linkNodeRuntime(
   cwd: string,
   runtimeDirectory: string,
@@ -373,18 +368,12 @@ async function linkNodeRuntime(
       )
     ).trim(),
   );
-  const npxPath = join(dirname(node), "npx");
-  let npx: string;
-  try {
-    npx = await realpath(npxPath);
-  } catch (error) {
-    throw new Error(`Launcher checks found no npx next to node at ${npxPath}`, {
-      cause: error,
-    });
-  }
   await mkdir(runtimeDirectory, { recursive: true });
   await symlink(node, join(runtimeDirectory, "node"));
-  await symlink(npx, join(runtimeDirectory, "npx"));
+  const npx = await realpath(join(dirname(node), "npx")).catch(() => undefined);
+  if (npx !== undefined) {
+    await symlink(npx, join(runtimeDirectory, "npx"));
+  }
   return runtimeDirectory;
 }
 
