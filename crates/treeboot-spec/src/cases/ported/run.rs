@@ -1394,6 +1394,251 @@ sync = [{ source = "shared", target = "shared", delete = true }]
     );
 }
 
+pub(crate) fn run_sync_delete_should_reject_unsupported_bracket_patterns_before_side_effects() {
+    let repo = git_worktree();
+    let config = repo.worktree_path().join(".treeboot.toml");
+    std::fs::create_dir_all(repo.root_path().join("shared"))
+        .expect("sync source should be created");
+    std::fs::create_dir_all(repo.worktree_path().join("shared"))
+        .expect("sync target should be created");
+    write_file(&repo.root_path().join(".env"), "TOKEN=1\n");
+    write_file(&repo.root_path().join("shared/config"), "value\n");
+    write_file(&repo.worktree_path().join("shared/old"), "keep\n");
+    // Git reads `[[:digit:]-a]` as a digit, `-`, or `a`, so it protects this file.
+    write_file(&repo.worktree_path().join("shared/file-.txt"), "keep\n");
+
+    for pattern in [
+        "[[:bogus:]]",
+        "/file[[:digit:]-a].txt",
+        "/file[a-c-e].txt",
+        r"/file[\-].txt",
+    ] {
+        write_file(
+            &config,
+            &format!(
+                "copy = [\".env\"]\n\
+                 sync = [{{ source = \"shared\", target = \"shared\", delete = true, \
+                 ignore = ['{pattern}'] }}]\n"
+            ),
+        );
+
+        treeboot()
+            .arg("run")
+            .current_dir(repo.worktree_path())
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains(pattern));
+
+        assert!(!repo.worktree_path().join(".env").exists());
+        let mut target_entries = std::fs::read_dir(repo.worktree_path().join("shared"))
+            .expect("sync target should be readable")
+            .map(|entry| entry.expect("target entry should be readable").file_name())
+            .collect::<Vec<_>>();
+        target_entries.sort();
+        assert_eq!(target_entries, ["file-.txt", "old"], "`{pattern}`");
+        for name in ["file-.txt", "old"] {
+            assert_eq!(
+                std::fs::read_to_string(repo.worktree_path().join("shared").join(name))
+                    .expect("target-only file should remain readable"),
+                "keep\n"
+            );
+        }
+    }
+}
+
+pub(crate) fn run_copy_should_skip_paths_matching_posix_class_ignore() {
+    let repo = git_worktree();
+    std::fs::create_dir_all(repo.root_path().join("shared"))
+        .expect("source directory should be created");
+    write_file(&repo.root_path().join("shared/item7.txt"), "digit\n");
+    write_file(&repo.root_path().join("shared/itemx.txt"), "letter\n");
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        r#"copy = [{ source = "shared", ignore = ["item[[:digit:]].txt"] }]"#,
+    );
+
+    treeboot()
+        .arg("run")
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success();
+
+    assert!(!repo.worktree_path().join("shared/item7.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(repo.worktree_path().join("shared/itemx.txt"))
+            .expect("non-matching target should be readable"),
+        "letter\n"
+    );
+}
+
+pub(crate) fn run_copy_bracket_ignore_should_not_match_path_separator() {
+    let repo = git_worktree();
+    std::fs::create_dir_all(repo.root_path().join("shared/a"))
+        .expect("source directory should be created");
+    write_file(&repo.root_path().join("shared/abc"), "ignored\n");
+    write_file(&repo.root_path().join("shared/a/c"), "nested\n");
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        r#"copy = [{ source = "shared", ignore = ["/a[!x]c"] }]"#,
+    );
+
+    treeboot()
+        .arg("run")
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success();
+
+    assert!(!repo.worktree_path().join("shared/abc").exists());
+    assert_eq!(
+        std::fs::read_to_string(repo.worktree_path().join("shared/a/c"))
+            .expect("nested target should be readable"),
+        "nested\n"
+    );
+}
+
+pub(crate) fn run_sync_delete_bracket_ignore_should_not_protect_path_separator() {
+    let repo = git_worktree();
+    std::fs::create_dir_all(repo.root_path().join("shared"))
+        .expect("sync source should be created");
+    std::fs::create_dir_all(repo.worktree_path().join("shared/a"))
+        .expect("sync target should be created");
+    write_file(&repo.root_path().join("shared/config"), "value\n");
+    write_file(&repo.worktree_path().join("shared/abc"), "keep\n");
+    write_file(&repo.worktree_path().join("shared/a/c"), "remove\n");
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        r#"sync = [{ source = "shared", target = "shared", delete = true, ignore = ["/a[!x]c"] }]"#,
+    );
+
+    treeboot()
+        .arg("run")
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success();
+
+    assert_eq!(
+        std::fs::read_to_string(repo.worktree_path().join("shared/abc"))
+            .expect("ignored target-only file should be readable"),
+        "keep\n"
+    );
+    assert!(!repo.worktree_path().join("shared/a/c").exists());
+    assert_eq!(
+        std::fs::read_to_string(repo.worktree_path().join("shared/config"))
+            .expect("synced target should be readable"),
+        "value\n"
+    );
+}
+
+pub(crate) fn run_sync_delete_trailing_tab_ignore_should_not_protect_untabbed_name() {
+    let repo = git_worktree();
+    std::fs::create_dir_all(repo.root_path().join("shared"))
+        .expect("sync source should be created");
+    std::fs::create_dir_all(repo.worktree_path().join("shared"))
+        .expect("sync target should be created");
+    write_file(&repo.root_path().join("shared/config"), "value\n");
+    write_file(&repo.worktree_path().join("shared/guard"), "remove\n");
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        r#"sync = [{ source = "shared", target = "shared", delete = true, ignore = ["guard\t"] }]"#,
+    );
+
+    treeboot()
+        .arg("run")
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success();
+
+    assert!(!repo.worktree_path().join("shared/guard").exists());
+    assert_eq!(
+        std::fs::read_to_string(repo.worktree_path().join("shared/config"))
+            .expect("synced target should be readable"),
+        "value\n"
+    );
+}
+
+pub(crate) fn run_sync_delete_trailing_space_ignore_should_protect_trimmed_name() {
+    let repo = git_worktree();
+    std::fs::create_dir_all(repo.root_path().join("shared"))
+        .expect("sync source should be created");
+    std::fs::create_dir_all(repo.worktree_path().join("shared"))
+        .expect("sync target should be created");
+    write_file(&repo.root_path().join("shared/config"), "value\n");
+    write_file(&repo.worktree_path().join("shared/guard"), "keep\n");
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        r#"sync = [{ source = "shared", target = "shared", delete = true, ignore = ["guard "] }]"#,
+    );
+
+    treeboot()
+        .arg("run")
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success();
+
+    assert_eq!(
+        std::fs::read_to_string(repo.worktree_path().join("shared/guard"))
+            .expect("ignored target-only file should be readable"),
+        "keep\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.worktree_path().join("shared/config"))
+            .expect("synced target should be readable"),
+        "value\n"
+    );
+}
+
+pub(crate) fn run_copy_bare_negation_ignore_should_not_reinclude_paths() {
+    let repo = git_worktree();
+    std::fs::create_dir_all(repo.root_path().join("shared"))
+        .expect("source directory should be created");
+    write_file(&repo.root_path().join("shared/app.log"), "log\n");
+    write_file(&repo.root_path().join("shared/config"), "value\n");
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        r#"copy = [{ source = "shared", ignore = ["*.log", "!"] }]"#,
+    );
+
+    treeboot()
+        .arg("run")
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success();
+
+    assert!(!repo.worktree_path().join("shared/app.log").exists());
+    assert_eq!(
+        std::fs::read_to_string(repo.worktree_path().join("shared/config"))
+            .expect("copied target should be readable"),
+        "value\n"
+    );
+}
+
+pub(crate) fn run_copy_question_mark_ignore_should_match_one_utf8_byte() {
+    let repo = git_worktree();
+    std::fs::create_dir_all(repo.root_path().join("shared"))
+        .expect("source directory should be created");
+    // `\u{df}` is `ß`, two UTF-8 bytes with no canonical decomposition, so
+    // filesystems that normalize names to NFD still store the same bytes.
+    write_file(&repo.root_path().join("shared/d\u{df}"), "two marks\n");
+    write_file(&repo.root_path().join("shared/b\u{df}"), "one mark\n");
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        r#"copy = [{ source = "shared", ignore = ["/d??", "/b?"] }]"#,
+    );
+
+    treeboot()
+        .arg("run")
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success();
+
+    assert!(!repo.worktree_path().join("shared/d\u{df}").exists());
+    assert_eq!(
+        std::fs::read_to_string(repo.worktree_path().join("shared/b\u{df}"))
+            .expect("non-matching target should be readable"),
+        "one mark\n"
+    );
+}
+
 pub(crate) fn run_sync_should_preserve_target_only_file_by_default() {
     let repo = git_worktree();
     let config = repo.worktree_path().join(".treeboot.toml");

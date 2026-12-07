@@ -27,10 +27,10 @@ thiserror = "2"
 yaml_serde = "0.10"
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", features = ["signal"] }
+nix = { version = "0.32", features = ["signal"] }
 
 [target.'cfg(windows)'.dependencies]
-process-wrap = { version = "10.0.0", default-features = false, features = ["job-object", "std"] }
+process-wrap = { version = "11.0.0", default-features = false, features = ["job-object", "std"] }
 
 [[bin]]
 name = "treeboot-spec"

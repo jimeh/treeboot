@@ -285,6 +285,14 @@ pub trait Runner: Send + Sync {
 }
 
 /// Runs a candidate as a child process on the local host.
+///
+/// An invocation completes once the candidate has exited, the writer for
+/// piped stdin, when present, has finished, and the stdout and stderr readers
+/// have reached end of file. On Unix, the candidate leads its own process
+/// group and has exited when the leader exits. On Windows, the candidate runs
+/// in a Job Object and has exited only once every process in the job has
+/// exited. When the deadline passes first, the runner kills the process group
+/// on Unix or terminates the job on Windows.
 #[derive(Debug, Clone)]
 pub struct LocalProcessRunner {
     command: CommandTemplate,

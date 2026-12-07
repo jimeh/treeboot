@@ -107,6 +107,24 @@ pub(crate) fn copy_should_apply_explicit_ignore_without_loading_gitignore() {
     assert!(!repo.worktree_path().join("shared/vendor/drop").exists());
 }
 
+pub(crate) fn copy_should_reject_unknown_posix_class_ignore_before_side_effects() {
+    let repo = git_worktree();
+    std::fs::create_dir_all(repo.root_path().join("shared"))
+        .expect("source directory should be created");
+    write_file(&repo.root_path().join(".env"), "TOKEN=1\n");
+    write_file(&repo.root_path().join("shared/config"), "copy\n");
+
+    treeboot()
+        .args(["copy", ".env", "shared", "--ignore", "x[[:bogus:]]"])
+        .current_dir(repo.worktree_path())
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("x[[:bogus:]]"));
+
+    assert!(!repo.worktree_path().join(".env").exists());
+    assert!(!repo.worktree_path().join("shared").exists());
+}
+
 pub(crate) fn copy_should_apply_config_default_ignore() {
     let repo = git_worktree();
     std::fs::create_dir_all(repo.root_path().join("shared"))

@@ -174,6 +174,44 @@ copy = ["shared"]
         .stderr(predicate::str::contains("invalid ignore pattern"));
 }
 
+pub(crate) fn check_should_fail_for_unsupported_path_patterns() {
+    let repo = git_worktree();
+    std::fs::create_dir_all(repo.root_path().join("shared"))
+        .expect("source directory should be created");
+    let config = repo.worktree_path().join(".treeboot.toml");
+    // Each row is a TOML string and text that the error must contain.
+    let patterns = [
+        ("'x[[:bogus:]]'", "x[[:bogus:]]"),
+        (r"'x[\[:digit:]]'", r"x[\[:digit:]]"),
+        ("'x[[:digit:]-z]'", "x[[:digit:]-z]"),
+        ("'x[a-c-e]'", "x[a-c-e]"),
+        ("'x[abc'", "x[abc"),
+        ("'x[^[:space:]]'", "x[^[:space:]]"),
+        ("'x?[é-é]'", "x?[é-é]"),
+        ("'x[z-a]'", "x[z-a]"),
+        (r"'x\'", r"x\"),
+        // The marker identifies the pattern however the error shows the NUL.
+        (r#""nul-marker\u0000x""#, "nul-marker"),
+    ];
+
+    for (value, shown) in patterns {
+        for contents in [
+            format!("copy = [{{ source = \"shared\", ignore = [{value}] }}]"),
+            format!("default_ignore = [{value}]\ncopy = [\"shared\"]"),
+            format!("copy = [{{ source = \"shared\", include = [{value}] }}]"),
+        ] {
+            write_file(&config, &contents);
+
+            treeboot()
+                .arg("check")
+                .current_dir(repo.worktree_path())
+                .assert()
+                .code(1)
+                .stderr(predicate::str::contains(shown));
+        }
+    }
+}
+
 pub(crate) fn check_should_succeed_for_missing_config_unless_strict() {
     let repo = git_worktree();
 
