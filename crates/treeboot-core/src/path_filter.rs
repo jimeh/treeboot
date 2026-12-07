@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::path::Path;
 
 use ignore::gitignore::Gitignore;
@@ -61,7 +62,7 @@ const DIVERGENT_POSIX_CLASS_NAMES: [&str; 1] = ["space"];
 fn reject_unsupported_pattern_syntax(pattern: &str) -> Result<(), ignore::Error> {
     if pattern.contains('\0') {
         return Err(ignore::Error::Glob {
-            glob: Some(pattern.replace('\0', "\\u0000")),
+            glob: Some(displayed_pattern(pattern).into_owned()),
             err: "NUL (U+0000) is not supported in a path pattern".to_owned(),
         });
     }
@@ -190,6 +191,16 @@ fn scan_bracket_expression(pattern: &str, start: usize) -> Result<usize, ignore:
     ))
 }
 
+/// Returns `pattern` with each NUL shown as `\u0000`, the TOML escape, so
+/// error messages never write a raw NUL.
+fn displayed_pattern(pattern: &str) -> Cow<'_, str> {
+    if pattern.contains('\0') {
+        Cow::Owned(pattern.replace('\0', "\\u0000"))
+    } else {
+        Cow::Borrowed(pattern)
+    }
+}
+
 fn backslash_in_bracket_error(pattern: &str) -> ignore::Error {
     pattern_syntax_error(
         pattern,
@@ -221,6 +232,7 @@ pub(crate) enum IncludePatternIssue {
 
 impl IncludePatternIssue {
     pub(crate) fn message(self, pattern: &str) -> String {
+        let pattern = displayed_pattern(pattern);
         match self {
             Self::Negation => format!(
                 "include pattern `{pattern}` uses `!` negation; \
@@ -682,6 +694,16 @@ mod tests {
                     "error parsing glob '{shown}': NUL (U+0000) is not supported in a path pattern"
                 )
             );
+        }
+    }
+
+    #[test]
+    fn include_issue_messages_should_show_nul_escaped() {
+        for (pattern, shown) in [("!n\0", r"!n\u0000"), ("#c\0", r"#c\u0000")] {
+            let issue = invalid_include_pattern(pattern).expect("pattern should be invalid");
+            let message = issue.message(pattern);
+            assert!(!message.contains('\0'), "`{shown}` message has a raw NUL");
+            assert!(message.contains(shown), "`{message}` should show `{shown}`");
         }
     }
 

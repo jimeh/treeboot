@@ -1616,9 +1616,10 @@ pub(crate) fn run_copy_question_mark_ignore_should_match_one_utf8_byte() {
     let repo = git_worktree();
     std::fs::create_dir_all(repo.root_path().join("shared"))
         .expect("source directory should be created");
-    // `\u{e9}` is the two-byte NFC character `é`.
-    write_file(&repo.root_path().join("shared/d\u{e9}"), "two marks\n");
-    write_file(&repo.root_path().join("shared/b\u{e9}"), "one mark\n");
+    // `\u{df}` is `ß`, two UTF-8 bytes with no canonical decomposition, so
+    // filesystems that normalize names to NFD still store the same bytes.
+    write_file(&repo.root_path().join("shared/d\u{df}"), "two marks\n");
+    write_file(&repo.root_path().join("shared/b\u{df}"), "one mark\n");
     write_file(
         &repo.worktree_path().join(".treeboot.toml"),
         r#"copy = [{ source = "shared", ignore = ["/d??", "/b?"] }]"#,
@@ -1630,9 +1631,9 @@ pub(crate) fn run_copy_question_mark_ignore_should_match_one_utf8_byte() {
         .assert()
         .success();
 
-    assert!(!repo.worktree_path().join("shared/d\u{e9}").exists());
+    assert!(!repo.worktree_path().join("shared/d\u{df}").exists());
     assert_eq!(
-        std::fs::read_to_string(repo.worktree_path().join("shared/b\u{e9}"))
+        std::fs::read_to_string(repo.worktree_path().join("shared/b\u{df}"))
             .expect("non-matching target should be readable"),
         "one mark\n"
     );
