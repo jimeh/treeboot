@@ -162,6 +162,104 @@ fn local_runner_timeout_should_terminate_job_after_leader_exit() {
     }
 }
 
+/// Windows PowerShell arguments for a leader that starts the descendant helper
+/// through `Start-Process`, which uses ShellExecute and passes no handles to
+/// the new process, so the descendant holds none of the leader's pipes. The
+/// leader waits for the descendant's readiness file, prints `leader-exited`,
+/// and exits.
+#[cfg(windows)]
+const HANDLE_FREE_JOB_LEADER: [&str; 4] = [
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+    "$null = Start-Process -FilePath $env:TREEBOOT_SPEC_EXE \
+     -ArgumentList 'windows_job_descendant_helper','--exact','--ignored','--nocapture' \
+     -WindowStyle Hidden; \
+     $deadline = (Get-Date).AddSeconds(5); \
+     while (-not (Test-Path -LiteralPath $env:TREEBOOT_SPEC_HELD_FILE) \
+     -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 10 }; \
+     if (-not (Test-Path -LiteralPath $env:TREEBOOT_SPEC_HELD_FILE)) { exit 3 }; \
+     [Console]::Out.Write('leader-exited'); exit 0",
+];
+
+/// The environment that [`HANDLE_FREE_JOB_LEADER`] reads.
+#[cfg(windows)]
+fn handle_free_job_leader_env(
+    held_file: &std::path::Path,
+) -> [(&'static str, std::ffi::OsString); 2] {
+    [
+        (
+            "TREEBOOT_SPEC_EXE",
+            std::env::current_exe()
+                .expect("current test executable should resolve")
+                .into_os_string(),
+        ),
+        ("TREEBOOT_SPEC_HELD_FILE", held_file.as_os_str().to_owned()),
+    ]
+}
+
+#[test]
+#[cfg(windows)]
+fn local_runner_timeout_should_wait_for_job_descendants_that_hold_no_runner_pipes() {
+    let fixture = tempfile::TempDir::new().expect("fixture directory should be created");
+
+    // Precondition: the leader's pipes reach end of file while its descendant
+    // still runs, so only the Job Object can keep the invocation open.
+    let unjobbed_file = fixture.path().join("unjobbed-held-file");
+    let leader = std::process::Command::new("powershell")
+        .args(HANDLE_FREE_JOB_LEADER)
+        .envs(handle_free_job_leader_env(&unjobbed_file))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("leader should run");
+    assert!(
+        leader.status.success(),
+        "leader should exit cleanly: {leader:?}"
+    );
+    assert_eq!(leader.stdout, b"leader-exited");
+    assert!(
+        std::fs::remove_file(&unjobbed_file).is_err(),
+        "the descendant should still hold its file after the leader's pipes close"
+    );
+
+    let held_file = fixture.path().join("descendant-held-file");
+    let template = CommandTemplate::with_args("powershell", HANDLE_FREE_JOB_LEADER);
+    let timeout = Duration::from_secs(10);
+    let invocation = handle_free_job_leader_env(&held_file)
+        .into_iter()
+        .fold(Invocation::new(), |invocation, (key, value)| {
+            invocation.env(key, value)
+        })
+        .timeout(timeout);
+    let started = std::time::Instant::now();
+
+    let output = LocalProcessRunner::new(template)
+        .run(&invocation)
+        .expect("timed out Windows jobs still produce an invocation result");
+
+    assert_eq!(
+        output.termination(),
+        Termination::TimedOut,
+        "the invocation should stay open until the whole job exits: {}",
+        String::from_utf8_lossy(output.stderr())
+    );
+    assert_eq!(output.stdout(), b"leader-exited");
+    assert!(started.elapsed() >= timeout);
+
+    let removal_deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        match std::fs::remove_file(&held_file) {
+            Ok(()) => break,
+            Err(_) if std::time::Instant::now() < removal_deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => panic!(
+                "descendant still holds its non-shareable file after Job Object termination: {error}"
+            ),
+        }
+    }
+}
+
 #[test]
 #[cfg(windows)]
 #[ignore = "helper process for the Windows Job Object timeout regression"]
