@@ -293,35 +293,43 @@ done < <(sed -nE '/version_prefix=/d; s/^"(github:[^"[]+)(\[[^"]*\])?" = .*/\1/p
 
 # package.json packageManager must name the Bun that mise installs. Only the
 # root key, at the formatted two-space indent, counts; carriage returns are
-# dropped so CRLF checkouts compare like LF ones.
+# dropped so CRLF checkouts compare like LF ones. Each awk reads its file
+# directly: an early exit on the read end of a pipe would SIGPIPE the writer and
+# abort this pipefail script once a file outgrows the pipe buffer.
 package_manager="$(
-  tr -d '\r' <package.json |
-    sed -nE 's/^  "packageManager":[[:space:]]*"([^"]*)".*/\1/p' |
-    head -n 1
+  awk '
+    { sub(/\r$/, "") }
+    /^  "packageManager":[[:space:]]*"/ {
+      sub(/^  "packageManager":[[:space:]]*"/, "")
+      sub(/".*/, "")
+      print
+      exit
+    }
+  ' package.json
 )"
 mise_bun_version="$(
-  tr -d '\r' <mise.toml |
-    awk '
-      /^\[/ { in_tools = ($0 == "[tools]"); next }
-      in_tools && /^bun[[:space:]]*=[[:space:]]*"/ {
-        sub(/^bun[[:space:]]*=[[:space:]]*"/, "")
-        sub(/".*/, "")
-        print
-        exit
-      }
-    '
+  awk '
+    { sub(/\r$/, "") }
+    /^\[/ { in_tools = ($0 == "[tools]"); next }
+    in_tools && /^bun[[:space:]]*=[[:space:]]*"/ {
+      sub(/^bun[[:space:]]*=[[:space:]]*"/, "")
+      sub(/".*/, "")
+      print
+      exit
+    }
+  ' mise.toml
 )"
 locked_bun_version="$(
-  tr -d '\r' <mise.lock |
-    awk '
-      /^\[/ { in_bun = ($0 == "[[tools.bun]]"); next }
-      in_bun && /^version = "/ {
-        sub(/^version = "/, "")
-        sub(/".*/, "")
-        print
-        exit
-      }
-    '
+  awk '
+    { sub(/\r$/, "") }
+    /^\[/ { in_bun = ($0 == "[[tools.bun]]"); next }
+    in_bun && /^version = "/ {
+      sub(/^version = "/, "")
+      sub(/".*/, "")
+      print
+      exit
+    }
+  ' mise.lock
 )"
 if [[ ! "${package_manager}" =~ ^bun@([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
   fail "package.json packageManager '${package_manager:-<missing>}' must be bun@X.Y.Z matching mise.toml bun '${mise_bun_version}'"
