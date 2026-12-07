@@ -1928,12 +1928,21 @@ trailing tab or any other trailing whitespace character stays part of the
 pattern. For example, `guard` followed by a space matches `guard`, while `guard`
 followed by a `\` and a space matches only `guard` followed by a space. `guard`
 followed by a tab, written `"guard\t"` in TOML, matches only a name that ends in
-a tab. A pattern that is only `!` has nothing after the negation marker and
-matches nothing, so `["*", "!"]` still ignores every path.
+a tab. Each list entry is one pattern, not a line of an ignore file, so a
+trailing carriage return, written `"guard\r"` in TOML, also stays part of the
+pattern, although Git strips one from the end of a `.gitignore` line. A pattern
+that is only `!` has nothing after the negation marker and matches nothing, so
+`["*", "!"]` still ignores every path.
 
-Matching compares the bytes of each path's UTF-8 encoding. `?` matches exactly
-one byte other than `/`, so a non-ASCII character, which occupies several bytes,
-needs one `?` per byte: `/d??` matches `dé`, but `/b?` does not match `bé`.
+Matching is case-sensitive on every platform, whatever Git's `core.ignoreCase`
+setting says: `*.log` does not match `APP.LOG`. Matching compares the bytes of
+each path. On Unix, those are the path's raw bytes, even when they are not valid
+UTF-8. On Windows, the path is converted to UTF-8 first: each `\` separator is
+read as `/`, and each unpaired UTF-16 surrogate is replaced with U+FFFD, so a
+name that contains one is matched as if it contained U+FFFD instead. `?` matches
+exactly one byte other than `/`, so a non-ASCII character, which occupies
+several bytes, needs one `?` per byte: `/d??` matches `dé`, but `/b?` does not
+match `bé`.
 
 A bracket expression such as `[abc]`, `[a-z]`, or `[!0-9]` matches exactly one
 byte. Its members are single characters, ranges written as two characters joined
@@ -1945,41 +1954,47 @@ last before the closing `]`. A bracket expression never matches `/`, even when
 negated, so it cannot join path segments: the anchored pattern `/a[!x]c` matches
 `abc` but not `a/c`.
 
-A non-ASCII member contributes each byte of its UTF-8 encoding as a separate
-member, so `/c[é]` does not match `cé`, but `/c[é][é]` does, and `/a[^x]?`
-matches `aé`. In a range, a non-ASCII start contributes its last byte as the
-range start and its other bytes as members, and a non-ASCII end contributes its
-first byte as the range end and its other bytes as members.
+Every member, range end, and class name of a bracket expression is ASCII; a
+non-ASCII character anywhere inside a bracket expression is a validation error.
+A negated expression still matches any one byte that is not a member, including
+one byte of a non-ASCII character's UTF-8 encoding, so `/a[^x]?` matches `aé`,
+but `/c[^x]` does not match `cé`.
 
 Inside a bracket expression, `[:name:]` adds every character of a POSIX named
 class. Class names are case-sensitive and every class contains ASCII characters
 only:
 
-| Class    | Characters                              |
-| -------- | --------------------------------------- |
-| `alnum`  | `0`-`9`, `A`-`Z`, `a`-`z`               |
-| `alpha`  | `A`-`Z`, `a`-`z`                        |
-| `blank`  | U+0009 tab and U+0020 space             |
-| `cntrl`  | U+0000 through U+001F, and U+007F       |
-| `digit`  | `0`-`9`                                 |
-| `graph`  | U+0021 `!` through U+007E `~`           |
-| `lower`  | `a`-`z`                                 |
-| `print`  | U+0020 space through U+007E `~`         |
-| `punct`  | `!`-`/`, `:`-`@`, `[`-`` ` ``, `{`-`~`  |
-| `space`  | U+0009 through U+000D, and U+0020 space |
-| `upper`  | `A`-`Z`                                 |
-| `xdigit` | `0`-`9`, `A`-`F`, `a`-`f`               |
+| Class    | Characters                             |
+| -------- | -------------------------------------- |
+| `alnum`  | `0`-`9`, `A`-`Z`, `a`-`z`              |
+| `alpha`  | `A`-`Z`, `a`-`z`                       |
+| `blank`  | U+0009 tab and U+0020 space            |
+| `cntrl`  | U+0001 through U+001F, and U+007F      |
+| `digit`  | `0`-`9`                                |
+| `graph`  | U+0021 `!` through U+007E `~`          |
+| `lower`  | `a`-`z`                                |
+| `print`  | U+0020 space through U+007E `~`        |
+| `punct`  | `!`-`/`, `:`-`@`, `[`-`` ` ``, `{`-`~` |
+| `upper`  | `A`-`Z`                                |
+| `xdigit` | `0`-`9`, `A`-`F`, `a`-`f`              |
 
 For example, `item[[:digit:]].txt` matches `item7.txt` but not `itemx.txt`, and
-`[^[:space:]]` matches one byte that is neither ASCII whitespace nor `/`.
-Outside a bracket expression, `[:digit:]` is itself an ordinary bracket
+`[^[:alnum:]]` matches one byte that is neither an ASCII letter, an ASCII digit,
+nor `/`. Outside a bracket expression, `[:digit:]` is itself an ordinary bracket
 expression whose members are `:`, `d`, `i`, `g`, and `t`.
 
-Each of the following bracket-expression constructs is a file operation
-validation error, reported before any side effects, and the error identifies the
-pattern:
+Each of the following pattern constructs is a file operation validation error,
+reported before any side effects, and the error identifies the pattern:
 
-- A named class with any name other than those in the table.
+- A NUL character (U+0000, written `"\u0000"` in TOML) anywhere in an entry,
+  including an entry that is a `#` comment.
+- A named class with any name other than those in the table. This includes
+  `[:space:]`: Git's `space` class contains tab, line feed, carriage return, and
+  space, while common glob implementations also include vertical tab and form
+  feed. List the wanted characters in the bracket expression instead.
+- A non-ASCII character anywhere inside a bracket expression, as a member or as
+  a range end, as in `[é]` or `[a-é]`. Non-ASCII characters outside bracket
+  expressions remain valid.
 - A `\` anywhere inside a bracket expression. Outside a bracket expression, `\`
   still escapes the next character.
 - A `-` that follows a range or named class and precedes a character other than
@@ -1988,11 +2003,14 @@ pattern:
 - An unclosed bracket expression: an unescaped `[` that opens a bracket
   expression with no closing `]`, as in `x[abc` or `x[]`. Write a literal `[` as
   `\[`.
+- A reversed range whose start comes after its end, as in `[z-a]`.
+- An unescaped `\` at the end of a pattern, as in `x\`, which has no character
+  to escape.
 
-Implementations find these constructs by scanning each pattern that is not a
-comment from left to right, one character at a time. This scan only decides
-which constructs are rejected; it does not define how the rest of a pattern
-matches.
+Implementations find the bracket-expression constructs by scanning each pattern
+that is not a comment from left to right, one character at a time. This scan
+only decides which constructs are rejected; it does not define how the rest of a
+pattern matches.
 
 - Outside a bracket expression, `\` escapes the next character, and an unescaped
   `[` opens a bracket expression.
@@ -2001,10 +2019,10 @@ matches.
   rules still apply to it. After that, the expression ends at the next `]` that
   no other rule consumes.
 - A `-` that follows a single-character member and precedes a character other
-  than `]` forms a range. The whole character after the `-` is the range end, so
-  a `[` in that position never starts a named class, and in `[a-é-ê]` the second
-  `-` follows the range `a-é`. Any other `-` is a single-character member,
-  except where the `-` rejection above applies.
+  than `]` forms a range. The character after the `-` is the range end, so a `[`
+  in that position never starts a named class, and in `[A-[-x]` the second `-`
+  follows the range `A-[`. Any other `-` is a single-character member, except
+  where the `-` rejection above applies.
 - A `[:` inside a bracket expression starts a named class only when the first
   `]` after it immediately follows a `:` that is not the colon of the `[:`
   itself. The name is the text between `[:` and that `:]`, and scanning resumes
@@ -2013,12 +2031,12 @@ matches.
 Under these rules, `[[:]` and `[[:a]b:]]` contain no named class and are valid,
 as is `\[[:bogus:]]`, whose escaped `[` does not open a bracket expression.
 `[[:bogus:]]`, `x[a[:bogus:]b]`, the empty name in `[[::]]`, the uppercase
-`[[:DIGIT:]]`, `[\[:digit:]]`, `[a-c-e]`, `[[:digit:]-z]`, and the unclosed
-`[[:bogus:]` are validation errors.
+`[[:DIGIT:]]`, `[^[:space:]]`, `[é-ê]`, `[\[:digit:]]`, `[a-c-e]`,
+`[[:digit:]-z]`, `[A-[-x]`, and the unclosed `[[:bogus:]` are validation errors.
 
-A pattern that cannot be parsed as a glob, or that uses a rejected bracket
-expression construct, is a file operation validation error, reported before any
-side effects. Unlike Git, treeboot does not silently skip malformed patterns.
+A pattern that cannot be parsed as a glob, or that uses a rejected construct, is
+a file operation validation error, reported before any side effects. Unlike Git,
+treeboot does not silently skip malformed patterns.
 
 Normalized file operations expose the effective merged ignore list in their
 `ignore` field. Normalized config output also preserves `default_ignore` as a
@@ -2077,9 +2095,9 @@ beginning with `!`, blank or whitespace-only patterns, and `#` comment lines are
 validation errors in include lists; exclusion belongs to `ignore`. The `\!` and
 `\#` escapes remain valid and match literal leading `!` or `#` characters in
 file names. As with ignore patterns, an include pattern that cannot be parsed as
-a glob, or that uses a rejected bracket expression construct, is a file
-operation validation error. Because inert entries are rejected, a non-empty
-include list always filters.
+a glob, or that uses a rejected pattern construct, is a file operation
+validation error. Because inert entries are rejected, a non-empty include list
+always filters.
 
 A directory that matches an include pattern includes its whole subtree, subject
 to ignore rules. A directory that matches no include pattern is still traversed
