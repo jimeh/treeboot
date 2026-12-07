@@ -309,15 +309,27 @@ work. Lefthook checks staged Markdown files through
 
 ## Harness Notes
 
-- `bunx --no-install` can fall back to a globally available executable on
-  `PATH`. Bun install smoke tests must assert the local shim exists and isolate
-  `PATH` so a missing package-local `treeboot` cannot false-pass. On POSIX, Bun
+- `bunx --no-install` and `npx --no-install` can fall back to a globally
+  available executable. The Bun and npm install smoke tests in
+  `npm/scripts/smoke-host.ts` must assert the local shim exists and isolate the
+  launcher so a missing or broken package-local `treeboot` cannot false-pass.
+  The isolated `PATH` keeps the local `.bin` first and drops relative entries
+  and every entry that holds a `treeboot` executable or wrapper. On POSIX, Bun
   1.4.4 and later also run an installed package's `bin` entry when its `.bin`
-  shim is missing, so the negative check in `npm/scripts/smoke-host.ts` must
-  hide the facade package directory as well as the shims. Bun also runs a
-  `treeboot` that an earlier `bunx` left in its install cache or temp directory,
-  so the launcher checks use private `BUN_INSTALL_CACHE_DIR` and temp
-  directories.
+  shim is missing, so the Bun negative check must hide the facade package
+  directory as well as the shims. Bun also runs a `treeboot` that an earlier
+  `bunx` left in its install cache or temp directory, so the launcher checks use
+  private `BUN_INSTALL_CACHE_DIR` and temp directories. `npx` also checks the
+  npm global prefix and its npx cache, and runs the bin through a shell that
+  resolves the name from `PATH`, so the npm check uses private
+  `npm_config_prefix` and `npm_config_cache` directories and launches `npx` and
+  `node` found on the isolated `PATH`. Both launchers add every ancestor
+  directory's `node_modules/.bin` to `PATH`, which isolation cannot remove, so
+  the smoke test fails when an ancestor of its install directory holds a
+  `treeboot` shim. On POSIX, the npm negative check makes the local shim's
+  target non-executable, puts a decoy `treeboot` ahead of the inherited `PATH`,
+  and requires `npx` to fail; Windows has no executable bit to break the shim
+  with.
 
 - GitHub Actions are pinned and checked with `pinact`. `.pinact.yaml` applies a
   7-day minimum release age to updates and API-backed checks. Pinact does not
