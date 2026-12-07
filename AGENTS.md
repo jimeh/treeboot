@@ -313,8 +313,18 @@ work. Lefthook checks staged Markdown files through
   available executable. The Bun and npm install smoke tests in
   `npm/scripts/smoke-host.ts` must assert the local shim exists and isolate the
   launcher so a missing or broken package-local `treeboot` cannot false-pass.
-  The isolated `PATH` keeps the local `.bin` first and drops relative entries
-  and every entry that holds a `treeboot` executable or wrapper. On POSIX, Bun
+  The isolated `PATH` keeps the local `.bin` first and drops relative entries,
+  Windows entries without a drive letter or UNC share, and every entry that
+  holds a `treeboot` executable or wrapper. It probes each entry joined without
+  normalization, so `link/..` resolves through the symlink as the launcher's
+  shell resolves it. On POSIX, both launcher checks first require the local
+  `.bin/treeboot` to resolve to the facade's declared `bin` entry. Because
+  `node` and `npx` often share a directory with a global `treeboot`, the POSIX
+  checks link the real `node` (from `node -p process.execPath`, which sees
+  through version-manager shims) and the `npx` next to it into a private
+  directory placed right after the local `.bin`. On Windows, `npx.cmd` finds
+  `node` through its own directory, so the npm check launches `npx` found on the
+  isolated `PATH` and fails when it or `node` is missing there. On POSIX, Bun
   1.4.4 and later also run an installed package's `bin` entry when its `.bin`
   shim is missing, so the Bun negative check must hide the facade package
   directory as well as the shims. Bun also runs a `treeboot` that an earlier
@@ -322,14 +332,17 @@ work. Lefthook checks staged Markdown files through
   private `BUN_INSTALL_CACHE_DIR` and temp directories. `npx` also checks the
   npm global prefix and its npx cache, and runs the bin through a shell that
   resolves the name from `PATH`, so the npm check uses private
-  `npm_config_prefix` and `npm_config_cache` directories and launches `npx` and
-  `node` found on the isolated `PATH`. Both launchers add every ancestor
-  directory's `node_modules/.bin` to `PATH`, which isolation cannot remove, so
-  the smoke test fails when an ancestor of its install directory holds a
-  `treeboot` shim. On POSIX, the npm negative check makes the local shim's
-  target non-executable, puts a decoy `treeboot` ahead of the inherited `PATH`,
-  and requires `npx` to fail; Windows has no executable bit to break the shim
-  with.
+  `npm_config_prefix` and `npm_config_cache` directories and requires the output
+  to equal the staged binary's `--version`. The Bun check only matches the
+  version pattern, because `bun add` can resolve a nested registry copy of the
+  platform package when the version is published. Both launchers add every
+  ancestor directory's `node_modules/.bin` to `PATH`, which isolation cannot
+  remove, so the smoke test fails when an ancestor of its install directory,
+  lexical or physical, holds a `treeboot` shim; npm walks the physical working
+  directory, which differs under a symlinked temp directory. On POSIX, the npm
+  negative check makes the local shim's target non-executable, puts a decoy
+  `treeboot` ahead of the inherited `PATH`, and requires `npx` to fail; Windows
+  has no executable bit to break the shim with.
 
 - GitHub Actions are pinned and checked with `pinact`. `.pinact.yaml` applies a
   7-day minimum release age to updates and API-backed checks. Pinact does not
@@ -384,9 +397,10 @@ work. Lefthook checks staged Markdown files through
   `mise run harness:check` enforces the match. A Renovate `custom.regex` manager
   bumps `packageManager` with the same `oven-sh/bun` release lookup as the mise
   manager, so a Bun update lands in the mise tools group with `mise.toml` and
-  `mise.lock`. Dependabot's Bun ecosystem updates only dependency declarations
-  and never edits `packageManager`, so `.github/dependabot.yml` needs no
-  matching rule.
+  `mise.lock`. The harness check and the Renovate pattern read only the root
+  `packageManager` key at the formatted two-space indent. Dependabot's Bun
+  ecosystem updates only dependency declarations and does not edit
+  `packageManager`, so `.github/dependabot.yml` needs no matching rule.
 - Mise-managed tools use a 7-day release-age cooldown and checked-in
   `mise.lock`; use a narrow override only for urgent security or CI-maintenance
   updates.

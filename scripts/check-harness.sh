@@ -291,11 +291,12 @@ while IFS= read -r github_tool; do
   fi
 done < <(sed -nE '/version_prefix=/d; s/^"(github:[^"[]+)(\[[^"]*\])?" = .*/\1/p' mise.toml)
 
-# package.json packageManager must name the Bun that mise installs. Carriage
-# returns are dropped so CRLF checkouts compare like LF ones.
+# package.json packageManager must name the Bun that mise installs. Only the
+# root key, at the formatted two-space indent, counts; carriage returns are
+# dropped so CRLF checkouts compare like LF ones.
 package_manager="$(
   tr -d '\r' <package.json |
-    sed -nE 's/^[[:space:]]*"packageManager":[[:space:]]*"([^"]*)".*/\1/p' |
+    sed -nE 's/^  "packageManager":[[:space:]]*"([^"]*)".*/\1/p' |
     head -n 1
 )"
 mise_bun_version="$(
