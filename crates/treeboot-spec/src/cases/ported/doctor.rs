@@ -59,12 +59,13 @@ pub(crate) fn has_diagnostic(
         })
 }
 
-/// Returns whether `stdout` has a line starting with `prefix` followed by a
-/// non-empty message. The spec does not fix diagnostic message wording.
-fn has_text_diagnostic(stdout: &str, prefix: &str) -> bool {
+/// Returns whether `stdout` has a line containing `label` followed by a
+/// non-empty message. The spec fixes neither the doctor text layout nor the
+/// diagnostic message wording.
+fn has_text_diagnostic(stdout: &str, label: &str) -> bool {
     stdout.lines().any(|line| {
-        line.strip_prefix(prefix)
-            .is_some_and(|message| !message.trim().is_empty())
+        line.split_once(label)
+            .is_some_and(|(_, message)| !message.trim().is_empty())
     })
 }
 
