@@ -24,7 +24,12 @@ pub(crate) fn assert_doctor_report_shape(json: &serde_json::Value) {
     for diagnostic in diagnostics {
         assert_json_object_keys(diagnostic, &["message", "name", "status"]);
         assert!(diagnostic["name"].is_string());
-        assert!(diagnostic["message"].is_string());
+        assert!(
+            diagnostic["message"]
+                .as_str()
+                .is_some_and(|message| !message.trim().is_empty()),
+            "diagnostic message should be a non-empty string"
+        );
         assert!(
             matches!(
                 diagnostic["status"].as_str(),
@@ -54,6 +59,15 @@ pub(crate) fn has_diagnostic(
         })
 }
 
+/// Returns whether `stdout` has a line starting with `prefix` followed by a
+/// non-empty message. The spec does not fix diagnostic message wording.
+fn has_text_diagnostic(stdout: &str, prefix: &str) -> bool {
+    stdout.lines().any(|line| {
+        line.strip_prefix(prefix)
+            .is_some_and(|message| !message.trim().is_empty())
+    })
+}
+
 pub(crate) fn doctor_should_report_diagnostics_as_text_json_and_yaml() {
     let repo = git_worktree();
 
@@ -65,7 +79,9 @@ pub(crate) fn doctor_should_report_diagnostics_as_text_json_and_yaml() {
         .stderr(predicate::str::is_empty())
         .stdout(predicate::str::contains("treeboot: doctor"))
         .stdout(predicate::str::contains("ok: worktree"))
-        .stdout(predicate::str::contains("warning: config:"));
+        .stdout(predicate::function(|stdout: &str| {
+            has_text_diagnostic(stdout, "warning: config:")
+        }));
 
     let json = treeboot()
         .args(["doctor", "--json"])
@@ -416,7 +432,9 @@ pub(crate) fn doctor_should_warn_when_default_branch_is_unknown() {
         .assert()
         .success()
         .stderr(predicate::str::is_empty())
-        .stdout(predicate::str::contains("warning: default_branch:"));
+        .stdout(predicate::function(|stdout: &str| {
+            has_text_diagnostic(stdout, "warning: default_branch:")
+        }));
 }
 
 pub(crate) fn doctor_should_exit_nonzero_for_invalid_config_after_printing_report() {
