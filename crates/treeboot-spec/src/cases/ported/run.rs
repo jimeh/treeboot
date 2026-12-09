@@ -2,8 +2,9 @@ use predicates::prelude::*;
 use tempfile::TempDir;
 
 use crate::cases::support::{
-    assert_diagnostic_names, canonical_path, display_path, git_repo, git_worktree, symlink_dir,
-    symlink_file, toml_string_path, treeboot, write_file,
+    assert_diagnostic_names, assert_single_warning_line, assert_single_warning_string,
+    canonical_path, display_path, git_repo, git_worktree, symlink_dir, symlink_file,
+    toml_string_path, treeboot, write_file,
 };
 
 #[cfg(target_os = "linux")]
@@ -2387,14 +2388,15 @@ pub(crate) fn run_copied_symlink_should_warn_when_final_target_is_missing() {
         r#"copy = [{ source = "shared/link", target = "shared/link" }]"#,
     );
 
-    treeboot()
+    let stdout = treeboot()
         .arg("run")
         .current_dir(repo.worktree_path())
         .assert()
         .success()
-        .stdout(predicate::str::contains(
-            "treeboot: warning: shared/link symlink target does not exist",
-        ));
+        .get_output()
+        .stdout
+        .clone();
+    assert_single_warning_line(&stdout, "run stdout");
 
     let link = std::fs::read_link(repo.worktree_path().join("shared/link"))
         .expect("copied symlink should exist");
@@ -3125,10 +3127,7 @@ pub(crate) fn plan_structured_noops_and_validation_warnings_should_be_explicit()
             "skip_reason": null,
         })
     );
-    assert_eq!(
-        warning["validation_warnings"],
-        serde_json::json!(["include patterns match no source paths for copy shared -> shared"])
-    );
+    assert_single_warning_string(&warning["validation_warnings"]);
 
     let text_output = treeboot()
         .arg("plan")
@@ -3139,13 +3138,7 @@ pub(crate) fn plan_structured_noops_and_validation_warnings_should_be_explicit()
         .get_output()
         .stdout
         .clone();
-    let text = String::from_utf8(text_output).expect("text plan output should be UTF-8");
-    let expected_warning =
-        "treeboot: warning: include patterns match no source paths for copy shared -> shared";
-    assert!(
-        text.lines().any(|line| line == expected_warning),
-        "text plan output should contain the exact warning line: {text}"
-    );
+    assert_single_warning_line(&text_output, "plan stdout");
 }
 
 pub(crate) fn structured_mode_combinations_and_text_verbose_plan_should_be_supported() {

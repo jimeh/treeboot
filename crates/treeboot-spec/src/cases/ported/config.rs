@@ -2,8 +2,8 @@ use predicates::prelude::*;
 use tempfile::TempDir;
 
 use crate::cases::support::{
-    assert_diagnostic_names, assert_json_object_keys, canonical_path, git_repo, git_worktree,
-    parse_json, treeboot, write_file,
+    assert_diagnostic_names, assert_json_object_keys, assert_single_warning_line, canonical_path,
+    git_repo, git_worktree, parse_json, treeboot, write_file,
 };
 
 pub(crate) fn config_command_should_print_normalized_config() {
@@ -631,17 +631,25 @@ pub(crate) fn config_command_should_warn_when_teardown_validation_would_fail() {
         r#"teardown_commands = [{ run = "echo teardown", cwd = ".." }]"#,
     );
 
-    treeboot()
+    let stderr = treeboot()
         .arg("config")
         .current_dir(repo.worktree_path())
         .assert()
         .success()
         .stderr(predicate::str::contains(
-            "treeboot: warning: teardown validation would fail:",
-        ))
-        .stderr(predicate::str::contains(
             "command cwd resolves outside worktree",
-        ));
+        ))
+        .get_output()
+        .stderr
+        .clone();
+    // The spec requires a phase-labelled warning but does not fix its wording.
+    let index = assert_single_warning_line(&stderr, "config stderr");
+    let stderr = String::from_utf8_lossy(&stderr);
+    let warning = stderr.lines().nth(index).unwrap_or_default();
+    assert!(
+        warning.contains("teardown"),
+        "the warning should name the teardown phase: {warning}"
+    );
 }
 
 pub(crate) fn config_command_json_should_warn_when_run_validation_would_fail() {
@@ -749,15 +757,16 @@ pub(crate) fn config_command_should_print_include_and_warn_on_zero_match() {
         r#"copy = [{ source = "shared", include = ["docs/**"] }]"#,
     );
 
-    treeboot()
+    let stderr = treeboot()
         .arg("config")
         .current_dir(repo.worktree_path())
         .assert()
         .success()
         .stdout(predicate::str::contains(r#"include=["docs/**"]"#))
-        .stderr(predicate::str::contains(
-            "treeboot: warning: include patterns match no source paths",
-        ));
+        .get_output()
+        .stderr
+        .clone();
+    assert_single_warning_line(&stderr, "config stderr");
 }
 
 pub(crate) fn config_command_json_should_stay_parseable_with_include_warnings() {
@@ -770,18 +779,14 @@ pub(crate) fn config_command_json_should_stay_parseable_with_include_warnings() 
         r#"copy = [{ source = "shared", include = ["docs/**"] }]"#,
     );
 
-    let output = treeboot()
+    let assert = treeboot()
         .args(["config", "--json"])
         .current_dir(repo.worktree_path())
         .assert()
-        .success()
-        .stderr(predicate::str::contains(
-            "treeboot: warning: include patterns match no source paths",
-        ))
-        .get_output()
-        .stdout
-        .clone();
-    let json = parse_json(output, "config");
+        .success();
+    let output = assert.get_output();
+    assert_single_warning_line(&output.stderr, "config stderr");
+    let json = parse_json(output.stdout.clone(), "config");
 
     assert_json_object_keys(&json, &["config", "path", "worktree_id", "worktree_slug"]);
     assert_eq!(json["config"]["files"][0]["include"][0], "docs/**");

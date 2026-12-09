@@ -520,6 +520,44 @@ pub(crate) fn assert_json_object_keys(value: &Value, expected: &[&str]) {
     assert_eq!(actual, expected);
 }
 
+/// Asserts that `output` holds exactly one `treeboot: warning: <message>` line
+/// with a non-empty message, and returns that line's index.
+///
+/// The spec fixes the line prefix but not the message wording, so the message
+/// is not compared.
+pub(crate) fn assert_single_warning_line(output: &[u8], stream: &str) -> usize {
+    let text = std::str::from_utf8(output)
+        .unwrap_or_else(|error| panic!("{stream} should be UTF-8: {error}"));
+    let warnings = text
+        .lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            line.strip_prefix("treeboot: warning: ")
+                .map(|message| (index, message))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        warnings.len(),
+        1,
+        "{stream} should contain exactly one warning line:\n{text}"
+    );
+    let (index, message) = warnings[0];
+    assert!(
+        !message.trim().is_empty(),
+        "{stream} warning line should carry a message:\n{text}"
+    );
+    index
+}
+
+/// Asserts that a structured `warnings` value is an array holding exactly one
+/// non-empty string. The spec does not fix the string's wording.
+pub(crate) fn assert_single_warning_string(warnings: &Value) {
+    let warnings = warnings.as_array().expect("warnings should be an array");
+    assert_eq!(warnings.len(), 1, "expected one warning: {warnings:?}");
+    let message = warnings[0].as_str().expect("warning should be a string");
+    assert!(!message.trim().is_empty(), "warning should not be empty");
+}
+
 pub(crate) fn assert_context_shape(value: &Value) {
     assert_json_object_keys(value, &["default_branch", "root_path", "worktree_path"]);
     assert!(value["root_path"].is_string());

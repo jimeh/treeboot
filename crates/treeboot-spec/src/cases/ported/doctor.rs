@@ -65,9 +65,7 @@ pub(crate) fn doctor_should_report_diagnostics_as_text_json_and_yaml() {
         .stderr(predicate::str::is_empty())
         .stdout(predicate::str::contains("treeboot: doctor"))
         .stdout(predicate::str::contains("ok: worktree"))
-        .stdout(predicate::str::contains(
-            "warning: config: no config detected",
-        ));
+        .stdout(predicate::str::contains("warning: config:"));
 
     let json = treeboot()
         .args(["doctor", "--json"])
@@ -408,9 +406,7 @@ pub(crate) fn doctor_should_warn_when_default_branch_is_unknown() {
             .expect("diagnostics should be an array")
             .iter()
             .any(|diagnostic| {
-                diagnostic["name"] == "default_branch"
-                    && diagnostic["status"] == "warning"
-                    && diagnostic["message"] == "default branch unknown"
+                diagnostic["name"] == "default_branch" && diagnostic["status"] == "warning"
             })
     );
 
@@ -420,9 +416,7 @@ pub(crate) fn doctor_should_warn_when_default_branch_is_unknown() {
         .assert()
         .success()
         .stderr(predicate::str::is_empty())
-        .stdout(predicate::str::contains(
-            "warning: default_branch: default branch unknown",
-        ));
+        .stdout(predicate::str::contains("warning: default_branch:"));
 }
 
 pub(crate) fn doctor_should_exit_nonzero_for_invalid_config_after_printing_report() {

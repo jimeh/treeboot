@@ -2000,9 +2000,10 @@ mod tests {
         let plan = plan(&config, &root, &worktree).expect("plan should build");
 
         assert_eq!(plan.warnings().len(), 1);
-        let message = plan.warnings()[0].to_string();
-        assert!(message.contains("include patterns match no source paths"));
-        assert!(message.contains("copy shared -> shared"));
+        assert_eq!(
+            plan.warnings()[0].to_string(),
+            "include patterns match no source paths for copy shared -> shared"
+        );
     }
 
     #[test]

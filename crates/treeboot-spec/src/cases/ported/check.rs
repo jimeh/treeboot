@@ -1,8 +1,9 @@
 use predicates::prelude::*;
 
 use crate::cases::support::{
-    assert_context_shape, assert_diagnostic_names, assert_json_object_keys, canonical_path,
-    git_repo, git_worktree, parse_json, symlink_file, toml_string_path, treeboot, write_file,
+    assert_context_shape, assert_diagnostic_names, assert_json_object_keys,
+    assert_single_warning_line, assert_single_warning_string, canonical_path, git_repo,
+    git_worktree, parse_json, symlink_file, toml_string_path, treeboot, write_file,
 };
 
 #[cfg(unix)]
@@ -741,15 +742,24 @@ pub(crate) fn check_should_warn_on_zero_match_include_and_stay_ok() {
         r#"copy = [{ source = "shared", include = ["docs/**"] }]"#,
     );
 
-    treeboot()
+    let stdout = treeboot()
         .arg("check")
         .current_dir(repo.worktree_path())
         .assert()
         .success()
-        .stdout(predicate::str::contains(
-            "treeboot: warning: include patterns match no source paths for copy shared -> shared",
-        ))
-        .stdout(predicate::str::contains("treeboot: check ok"));
+        .get_output()
+        .stdout
+        .clone();
+
+    let warning_index = assert_single_warning_line(&stdout, "check stdout");
+    let check_ok_index = String::from_utf8_lossy(&stdout)
+        .lines()
+        .position(|line| line == "treeboot: check ok")
+        .expect("check stdout should contain the check ok line");
+    assert!(
+        warning_index < check_ok_index,
+        "the warning should precede the check ok line"
+    );
 }
 
 pub(crate) fn check_json_should_carry_zero_match_include_warnings() {
@@ -772,16 +782,7 @@ pub(crate) fn check_json_should_carry_zero_match_include_warnings() {
     let json = parse_json(json, "check");
 
     assert_json_object_keys(&json, &["action", "context", "warnings"]);
-    let warnings = json["warnings"]
-        .as_array()
-        .expect("warnings should be an array");
-    assert_eq!(warnings.len(), 1);
-    assert!(
-        warnings[0]
-            .as_str()
-            .expect("warning should be a string")
-            .contains("include patterns match no source paths")
-    );
+    assert_single_warning_string(&json["warnings"]);
 }
 
 pub(crate) fn check_should_reject_include_with_sync_delete() {
@@ -820,14 +821,5 @@ pub(crate) fn check_yaml_should_carry_zero_match_include_warnings() {
         .stdout
         .clone();
     let yaml: serde_json::Value = yaml_serde::from_slice(&yaml).expect("check YAML should parse");
-    let warnings = yaml["warnings"]
-        .as_array()
-        .expect("warnings should be an array");
-    assert_eq!(warnings.len(), 1);
-    assert!(
-        warnings[0]
-            .as_str()
-            .expect("warning should be a string")
-            .contains("include patterns match no source paths for copy shared -> shared")
-    );
+    assert_single_warning_string(&yaml["warnings"]);
 }
