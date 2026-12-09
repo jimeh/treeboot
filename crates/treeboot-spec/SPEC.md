@@ -1857,8 +1857,10 @@ config is present, then environment overrides, then CLI strictness. For manual
 `default_ignore` patterns followed by repeated `--ignore` flags. Manual `copy`
 and `sync` validate the loaded config's `default_ignore` entries as described
 under [Path ignore rules](#path-ignore-rules) before any side effects; an
-invalid entry is an invalid config error. Manual `symlink` does not read or
-validate `default_ignore`. Effective include rules are the repeated `--include`
+invalid entry is an invalid config error. Manual `symlink` does not compile or
+validate `default_ignore` patterns, although the loaded config is still parsed
+and normalized as a whole, so a malformed `default_ignore` value such as a
+non-array still fails it. Effective include rules are the repeated `--include`
 flags alone; no config default is merged.
 
 If `--target` is omitted, each target defaults to its source value. If one
@@ -2103,14 +2105,15 @@ bootstrap-labelled warning in `config`. Teardown validation does not check
 
 A pattern error identifies the failing entry as written and the list it came
 from: `default_ignore`, the operation's `ignore` or `include` field, or the
-manual `--ignore` or `--include` flags. Because `default_ignore` is checked on
-its own first, an error in an operation's effective ignore list names an
-operation-local entry. An implementation may fail to compile a list whose
-entries are each valid on their own, for example when the combined patterns
-exceed a size limit of its glob compiler. Such a limit is
-implementation-defined. The error then names the entry whose addition makes the
-list fail to compile, and its list, and is reported before any side effects like
-any other pattern error.
+manual `--ignore` or `--include` flags. When several entries of one list are
+invalid, the error names the first of them in list order. Because
+`default_ignore` is checked on its own first, an error in an operation's
+effective ignore list names an operation-local entry. An implementation may fail
+to compile a list even though each entry is otherwise valid, for example when
+one entry, or the combined patterns of several entries, exceed a size limit of
+its glob compiler. Such a limit is implementation-defined. The error then names
+the entry whose addition makes the list fail to compile, and its list, and is
+reported before any side effects like any other pattern error.
 
 Normalized file operations expose the effective merged ignore list in their
 `ignore` field. Normalized config output also preserves `default_ignore` as a

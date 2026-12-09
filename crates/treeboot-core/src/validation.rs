@@ -7,8 +7,8 @@ use crate::config::include_with_delete_message;
 use crate::context;
 use crate::file_system::{TargetAncestorIssue, inspect_target_ancestors, matching_target_anchor};
 use crate::path_filter::{
-    PathIgnoreRules, PathIncludeRules, PatternListError, include_matches_any_source_path,
-    invalid_include_pattern,
+    IncludePatternIssue, PathIgnoreRules, PathIncludeRules, PatternListError,
+    include_matches_any_source_path, invalid_include_pattern,
 };
 use crate::paths::{self, is_within};
 use crate::{
@@ -74,6 +74,20 @@ impl OperationPatternList {
             (Self::Include, true) => "--include",
         }
     }
+}
+
+/// Returns the message for an include entry that is not an effective positive
+/// pattern, naming the lists as the user supplies them.
+pub(crate) fn include_issue_message(
+    issue: IncludePatternIssue,
+    pattern: &str,
+    manual: bool,
+) -> String {
+    issue.message(
+        pattern,
+        OperationPatternList::Include.label(manual),
+        OperationPatternList::Ignore.label(manual),
+    )
 }
 
 /// Validates `default_ignore` as a pattern list of its own.
@@ -1255,7 +1269,7 @@ fn operation_include_rules(
                 Some(operation.declaration),
                 format!(
                     "{} for {}",
-                    issue.message(pattern),
+                    include_issue_message(issue, pattern, origin.is_manual()),
                     operation_summary(origin, operation)
                 ),
             );
@@ -1829,7 +1843,7 @@ mod tests {
             .expect("the error should name a default_ignore entry");
         assert!(
             message.starts_with(&format!(
-                "{prefix}{failing}`: the combined patterns through this entry fail to compile: "
+                "{prefix}{failing}`: the pattern list fails to compile at this entry: "
             )),
             "{message}"
         );
@@ -1861,7 +1875,7 @@ mod tests {
         assert!(PathIgnoreRules::new(root, &merged[..index]).is_ok());
         assert!(PathIgnoreRules::new(root, &merged[..=index]).is_err());
         assert!(
-            message.contains(": the combined patterns through this entry fail to compile: "),
+            message.contains(": the pattern list fails to compile at this entry: "),
             "{message}"
         );
     }
@@ -2182,7 +2196,13 @@ mod tests {
         )
         .expect_err("negated include should fail");
 
-        assert!(error.to_string().contains("uses `!` negation"));
+        assert!(
+            error.to_string().contains(
+                "--include pattern `!docs` uses `!` negation; use `--ignore` to exclude paths \
+                 for copy shared -> shared"
+            ),
+            "{error}"
+        );
     }
 
     #[test]

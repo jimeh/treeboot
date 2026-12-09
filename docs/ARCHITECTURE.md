@@ -340,8 +340,9 @@ precedence.
 1. CLI converts subcommand args to `FileOperationOptions`.
 2. Config is loaded for top-level runtime policy when present. For copy and
    sync, its `default_ignore` is validated as its own pattern list with the
-   config path, then prepended to the `--ignore` patterns. Symlink neither reads
-   nor validates it.
+   config path, then prepended to the `--ignore` patterns. Symlink does not
+   compile or validate its patterns, but whole-config parsing and normalization
+   still reject a malformed `default_ignore` value.
 3. `FileOperation::from_manual_options` validates operation-specific options,
    and sources and target prefix become `FileOperation`s.
 4. `ActionPlan::from_file_operations` validates files.
@@ -356,16 +357,24 @@ setting validation, and final assembly produce the `FileOperation`.
 
 `PathIgnoreRules::new` and `PathIncludeRules::new` compile a whole pattern list
 and return a crate-private `PatternListError` tagged with the failing entry as
-written. An entry rejected on its own is `InvalidEntry`. When every entry
-compiles alone but the glob compiler rejects the combined list, for example at
-its regex size limit, `path_filter.rs` binary-searches prefixes of whole entries
-and reports `BuildFailed` at the first entry whose addition makes the list fail.
-The search only runs on that failure path. `path_filter.rs` never learns which
-list it compiled: `validation.rs` names `default_ignore`, `ignore`, `include`,
+written. Each entry is scanned and added to the gitignore builder before the
+next one, so the first entry in list order that the scanner or the glob
+compiler's per-line parse rejects is reported as `InvalidEntry`. When every
+entry passes those checks but the final build fails, for example because one
+entry's brace expansions or the combined list exceed the regex size limit,
+`path_filter.rs` binary-searches prefixes of whole entries and reports
+`BuildFailed` at the first entry whose addition makes the list fail. The search
+only runs on that failure path. `path_filter.rs` never learns which list it
+compiled: `validation.rs` names `default_ignore`, `ignore`, `include`,
 `--ignore`, or `--include` from the plan origin and adds the operation summary,
-and `file_planning.rs` does the same at execution time. Because `default_ignore`
-is validated first as its own list, errors in an operation's merged ignore list
-from parsed configs or the CLI land on an operation-local entry.
+and `file_planning.rs` does the same at execution time. Include entries that are
+not effective positive patterns (blank, `!` negation, `#` comment) are
+`IncludePatternIssue`s whose messages take the list labels from the same
+boundary: config parsing and the public `FileOperation` builders say `include`
+and `ignore`, while manual option validation says `--include` and `--ignore`.
+Because `default_ignore` is validated first as its own list, errors in an
+operation's merged ignore list from parsed configs or the CLI land on an
+operation-local entry.
 
 ## Core internals: Module Dependency Graph
 

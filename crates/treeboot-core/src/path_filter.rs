@@ -20,8 +20,9 @@ pub(crate) struct PatternListError {
 pub(crate) enum PatternListErrorKind {
     /// The entry is invalid on its own.
     InvalidEntry(String),
-    /// Every entry is valid on its own, but the list fails to compile once
-    /// this entry is added. Holds the compiler's detail.
+    /// The entry passes the per-entry checks, but the list fails to compile
+    /// once it is added: either the entry is too large to compile even alone,
+    /// or the combined patterns through it are. Holds the compiler's detail.
     BuildFailed(String),
 }
 
@@ -50,7 +51,7 @@ impl fmt::Display for PatternListErrorKind {
             Self::InvalidEntry(reason) => f.write_str(reason),
             Self::BuildFailed(detail) => write!(
                 f,
-                "the combined patterns through this entry fail to compile: {detail}"
+                "the pattern list fails to compile at this entry: {detail}"
             ),
         }
     }
@@ -164,29 +165,29 @@ fn prepare_pattern(entry: &str) -> Result<Vec<PreparedLine>, String> {
 /// Validates and compiles a pattern list, returning the matcher and every
 /// prepared line in list order.
 ///
-/// An entry the scanner or glob compiler rejects alone is reported as
-/// [`PatternListErrorKind::InvalidEntry`]. When every entry compiles alone
-/// but the whole list does not, for example because the combined patterns
-/// exceed the glob compiler's size limit, the error names the entry whose
-/// addition makes the list fail.
+/// An entry the scanner or the glob compiler's per-line parse rejects is
+/// reported as [`PatternListErrorKind::InvalidEntry`]. When every entry
+/// passes those checks but the whole list fails to compile, for example
+/// because one entry or the combined patterns exceed the glob compiler's size
+/// limit, the error is [`PatternListErrorKind::BuildFailed`] and names the
+/// entry whose addition makes the list fail.
 fn compile_pattern_list(
     root: &Path,
     patterns: &[String],
 ) -> Result<(Gitignore, Vec<PreparedLine>), PatternListError> {
+    // Each entry is scanned and added before the next one, so the first
+    // invalid entry in list order is reported whichever check rejects it.
+    let mut builder = GitignoreBuilder::new(root);
     let mut entries = Vec::with_capacity(patterns.len());
     for pattern in patterns {
         let lines = prepare_pattern(pattern)
             .map_err(|reason| PatternListError::invalid_entry(pattern, reason))?;
-        entries.push(lines);
-    }
-
-    let mut builder = GitignoreBuilder::new(root);
-    for (pattern, lines) in patterns.iter().zip(&entries) {
-        for line in lines {
+        for line in &lines {
             builder.add_line(None, &line.line).map_err(|error| {
                 PatternListError::invalid_entry(pattern, glob_error_reason(error))
             })?;
         }
+        entries.push(lines);
     }
 
     match builder.build() {
@@ -691,17 +692,23 @@ pub(crate) enum IncludePatternIssue {
 }
 
 impl IncludePatternIssue {
-    pub(crate) fn message(self, pattern: &str) -> String {
-        let pattern = displayed_pattern(pattern);
+    /// Returns the issue's message for `pattern`. The caller names the include
+    /// list as `include` and the ignore list the negation hint points to as
+    /// `ignore`.
+    pub(crate) fn message(self, pattern: &str, include: &str, ignore: &str) -> String {
         match self {
             Self::Negation => format!(
-                "include pattern `{pattern}` uses `!` negation; \
-                 use `ignore` to exclude paths"
+                "{include} pattern `{}` uses `!` negation; \
+                 use `{ignore}` to exclude paths",
+                displayed_pattern(pattern)
             ),
-            Self::Blank => "include patterns cannot be blank".to_owned(),
+            // The quoted form shows the whitespace and escapes tabs and
+            // newlines.
+            Self::Blank => format!("{include} pattern {pattern:?} is blank"),
             Self::Comment => format!(
-                "include pattern `{pattern}` is a gitignore comment; \
-                 escape a literal leading `#` as `\\#`"
+                "{include} pattern `{}` is a gitignore comment; \
+                 escape a literal leading `#` as `\\#`",
+                displayed_pattern(pattern)
             ),
         }
     }
@@ -1192,9 +1199,29 @@ mod tests {
     fn include_issue_messages_should_show_nul_escaped() {
         for (pattern, shown) in [("!n\0", r"!n\u0000"), ("#c\0", r"#c\u0000")] {
             let issue = invalid_include_pattern(pattern).expect("pattern should be invalid");
-            let message = issue.message(pattern);
+            let message = issue.message(pattern, "include", "ignore");
             assert!(!message.contains('\0'), "`{shown}` message has a raw NUL");
             assert!(message.contains(shown), "`{message}` should show `{shown}`");
+        }
+    }
+
+    #[test]
+    fn include_issue_messages_should_name_the_given_lists() {
+        for (pattern, expected) in [
+            (
+                "!docs",
+                "--include pattern `!docs` uses `!` negation; use `--ignore` to exclude paths",
+            ),
+            (
+                "# docs",
+                "--include pattern `# docs` is a gitignore comment; \
+                 escape a literal leading `#` as `\\#`",
+            ),
+            ("", r#"--include pattern "" is blank"#),
+            (" \t\n", r#"--include pattern " \t\n" is blank"#),
+        ] {
+            let issue = invalid_include_pattern(pattern).expect("pattern should be invalid");
+            assert_eq!(issue.message(pattern, "--include", "--ignore"), expected);
         }
     }
 
@@ -1810,6 +1837,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn path_rules_should_name_the_first_invalid_entry_in_list_order() {
+        // `x[z-a]` fails in the glob compiler; `***/b` and `{a,b` fail in the
+        // pattern scanner. Whichever comes first in the list is named.
+        for (first, second) in [
+            ("x[z-a]", "***/b"),
+            ("***/b", "x[z-a]"),
+            ("x[z-a]", "{a,b"),
+            ("{a,b", "x[z-a]"),
+        ] {
+            let patterns = ["tmp", first, second].map(String::from);
+            for error in [
+                PathIgnoreRules::new(Path::new("shared"), &patterns)
+                    .expect_err("ignore rules should fail"),
+                PathIncludeRules::new(Path::new("shared"), &patterns)
+                    .expect_err("include rules should fail"),
+            ] {
+                assert_eq!(
+                    error.entry(),
+                    first,
+                    "`{first}` precedes `{second}` and should be named"
+                );
+                assert!(matches!(
+                    error.kind(),
+                    PatternListErrorKind::InvalidEntry(_)
+                ));
+            }
+        }
+    }
+
     /// Asserts that `error` reports a list build failure at the first entry
     /// of `entries` whose addition makes the list fail to compile.
     fn assert_first_failing_entry(error: &PatternListError, entries: &[String]) {
@@ -1819,7 +1876,7 @@ mod tests {
         };
         assert_eq!(
             error.kind().to_string(),
-            format!("the combined patterns through this entry fail to compile: {detail}")
+            format!("the pattern list fails to compile at this entry: {detail}")
         );
         let failing = entries
             .iter()
@@ -1851,6 +1908,30 @@ mod tests {
             .expect_err("oversized include list should fail");
 
         assert_first_failing_entry(&error, &entries);
+    }
+
+    #[test]
+    fn path_rules_should_name_a_single_entry_too_large_to_compile() {
+        // 256 brace expansions of a long wildcard run pass the scanner and the
+        // per-line parse, but together exceed the compiler's size limit.
+        let entry = format!("x/{}{}", "*?a".repeat(200), "{a,b}".repeat(8));
+        let patterns = ["tmp".to_owned(), entry.clone()];
+        for error in [
+            PathIgnoreRules::new(Path::new("shared"), &patterns)
+                .expect_err("oversized entry should fail ignore rules"),
+            PathIncludeRules::new(Path::new("shared"), &patterns)
+                .expect_err("oversized entry should fail include rules"),
+        ] {
+            assert_eq!(error.entry(), entry);
+            let PatternListErrorKind::BuildFailed(detail) = error.kind() else {
+                panic!("expected a list build failure, got {error:?}");
+            };
+            assert_eq!(
+                error.kind().to_string(),
+                format!("the pattern list fails to compile at this entry: {detail}")
+            );
+        }
+        assert!(PathIgnoreRules::new(Path::new("shared"), &[entry]).is_err());
     }
 
     #[test]

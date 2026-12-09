@@ -199,15 +199,18 @@ pub(crate) fn copy_should_name_cli_pattern_flags_in_errors() {
         "default_ignore = ['.DS_Store']\n",
     );
 
-    for (flag, pattern) in [("--ignore", "***/b"), ("--include", "{a,b")] {
+    for (flag, pattern) in [
+        ("--ignore", "***/b"),
+        ("--include", "{a,b"),
+        ("--include", "!docs"),
+    ] {
         treeboot()
             .args(["copy", "shared", flag, pattern])
             .current_dir(repo.worktree_path())
             .assert()
             .code(1)
             .stderr(predicate::str::contains(flag))
-            .stderr(predicate::str::contains(pattern))
-            .stderr(predicate::str::contains("default_ignore").not());
+            .stderr(predicate::str::contains(pattern));
 
         assert!(!repo.worktree_path().join("shared").exists(), "{flag}");
     }

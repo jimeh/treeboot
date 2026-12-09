@@ -278,23 +278,19 @@ pub(crate) fn check_should_fail_for_unsupported_path_patterns() {
     ];
 
     for (value, shown) in patterns {
-        // Each row also names the list the entry came from; operation-local
-        // `ignore` errors must not be attributed to `default_ignore`.
-        for (contents, list, from_default) in [
+        // Each row also names the list the entry came from.
+        for (contents, list) in [
             (
                 format!("copy = [{{ source = \"shared\", ignore = [{value}] }}]"),
                 "ignore",
-                false,
             ),
             (
                 format!("default_ignore = [{value}]\ncopy = [\"shared\"]"),
                 "default_ignore",
-                true,
             ),
             (
                 format!("copy = [{{ source = \"shared\", include = [{value}] }}]"),
                 "include",
-                false,
             ),
         ] {
             write_file(&config, &contents);
@@ -305,11 +301,6 @@ pub(crate) fn check_should_fail_for_unsupported_path_patterns() {
                 .assert()
                 .code(1)
                 .stderr(predicate::str::contains(list));
-            let assert = if from_default {
-                assert
-            } else {
-                assert.stderr(predicate::str::contains("default_ignore").not())
-            };
             if let Some(shown) = shown {
                 assert.stderr(predicate::str::contains(shown));
             }

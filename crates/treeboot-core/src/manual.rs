@@ -941,9 +941,16 @@ mod tests {
     #[test]
     fn validate_manual_options_should_reject_inert_include_patterns() {
         for (pattern, message) in [
-            ("!docs", "uses `!` negation"),
-            ("", "include patterns cannot be blank"),
-            ("# docs", "is a gitignore comment"),
+            (
+                "!docs",
+                "--include pattern `!docs` uses `!` negation; use `--ignore` to exclude paths",
+            ),
+            ("", "--include pattern \"\" is blank"),
+            ("\t", "--include pattern \"\\t\" is blank"),
+            (
+                "# docs",
+                "--include pattern `# docs` is a gitignore comment",
+            ),
         ] {
             let mut options = options(FileOperationKind::Copy, &["shared"]);
             options.include = vec![pattern.to_owned()];

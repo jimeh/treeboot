@@ -367,9 +367,15 @@ fn include_should_reject_inert_patterns_during_planning() {
     fs::create_dir_all(root.join("shared")).expect("source dir should be created");
 
     for (pattern, message) in [
-        ("!docs", "negation"),
-        ("", "blank"),
-        ("# comment", "comment"),
+        (
+            "!docs",
+            "include pattern `!docs` uses `!` negation; use `ignore` to exclude paths",
+        ),
+        ("", "include pattern \"\" is blank"),
+        (
+            "# comment",
+            "include pattern `# comment` is a gitignore comment",
+        ),
     ] {
         let operation = operation(
             FileOperationKind::Copy,
@@ -379,15 +385,36 @@ fn include_should_reject_inert_patterns_during_planning() {
             "shared",
         )
         .with_include(vec![pattern.to_owned()]);
-        let plan = plan(&root, &worktree, vec![operation.clone()]);
-
-        let error = plan_file_operation_group(&plan, &operation, FilePlanningOptions::default())
-            .expect_err("inert include pattern should fail planning");
-
-        assert!(
-            error.to_string().contains(message),
-            "pattern {pattern:?} should mention {message}: {error}"
+        let manifest_plan = plan(&root, &worktree, vec![operation.clone()]);
+        let manual_plan = ActionPlan::from_parts_unchecked(
+            context(&root, &worktree),
+            PlanOrigin::Manual {
+                operation: FileOperationKind::Copy,
+            },
+            None,
+            vec![operation.clone()],
+            Vec::new(),
         );
+
+        for (plan, expected) in [
+            (manifest_plan, format!("copy file operation: {message}")),
+            (
+                manual_plan,
+                format!(
+                    "copy file operation: --{}",
+                    message.replace("`ignore`", "`--ignore`")
+                ),
+            ),
+        ] {
+            let error =
+                plan_file_operation_group(&plan, &operation, FilePlanningOptions::default())
+                    .expect_err("inert include pattern should fail planning");
+
+            assert!(
+                error.to_string().contains(&expected),
+                "pattern {pattern:?} should mention {expected}: {error}"
+            );
+        }
     }
 }
 

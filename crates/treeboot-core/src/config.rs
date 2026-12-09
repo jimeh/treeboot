@@ -10,6 +10,7 @@ use crate::context;
 use crate::discovery;
 use crate::path_filter::{IncludePatternIssue, invalid_include_pattern};
 use crate::paths::{self, UnsupportedPath};
+use crate::validation::include_issue_message;
 use crate::{EnvironmentInput, Error, Result, Worktree, WorktreeOptions};
 
 /// Options for inspecting a treeboot config.
@@ -410,7 +411,7 @@ impl FileOperation {
             normalize_file_operation_settings(operation, FileOperationSettingsInput::default())
                 .map_err(|invalid| Error::FileOperationInvalid {
                     operation: operation.as_str(),
-                    message: invalid.manual_message(),
+                    message: invalid.builder_message(),
                 })?;
         build_file_operation(
             operation,
@@ -531,7 +532,7 @@ impl FileOperation {
             normalize_file_operation_settings(self.operation, input).map_err(|invalid| {
                 Error::FileOperationInvalid {
                     operation: self.operation.as_str(),
-                    message: invalid.manual_message(),
+                    message: invalid.builder_message(),
                 }
             })?;
         self.compare = settings.compare;
@@ -825,6 +826,7 @@ pub(crate) enum InvalidFileOperationSettings {
 }
 
 impl InvalidFileOperationSettings {
+    /// Returns the message for settings read from a config file.
     pub(crate) fn config_message(&self) -> String {
         match self {
             Self::Field(field) => format!(
@@ -833,11 +835,26 @@ impl InvalidFileOperationSettings {
                 field.allowed_operations()
             ),
             Self::IncludeWithDelete => include_with_delete_message(),
-            Self::IncludePattern { pattern, issue } => issue.message(pattern),
+            Self::IncludePattern { pattern, issue } => {
+                include_issue_message(*issue, pattern, false)
+            }
         }
     }
 
+    /// Returns the message for settings given as manual command-line options,
+    /// naming pattern lists by their flags.
     pub(crate) fn manual_message(&self) -> String {
+        self.unconfigured_message(true)
+    }
+
+    /// Returns the message for settings applied through the public
+    /// [`FileOperation`] constructors and builder methods, naming pattern
+    /// lists by their fields.
+    pub(crate) fn builder_message(&self) -> String {
+        self.unconfigured_message(false)
+    }
+
+    fn unconfigured_message(&self, manual: bool) -> String {
         match self {
             Self::Field(field) => format!(
                 "`{}` is only valid for {}",
@@ -845,7 +862,9 @@ impl InvalidFileOperationSettings {
                 field.allowed_operations()
             ),
             Self::IncludeWithDelete => include_with_delete_message(),
-            Self::IncludePattern { pattern, issue } => issue.message(pattern),
+            Self::IncludePattern { pattern, issue } => {
+                include_issue_message(*issue, pattern, manual)
+            }
         }
     }
 }
@@ -2263,15 +2282,15 @@ files = [{ operation = "sync", source = "shared", include = ["docs/**"], delete 
     fn parse_config_should_reject_inert_include_patterns() {
         assert_parse_error_contains(
             "copy = [{ source = \"shared\", include = [\"!docs\"] }]\n",
-            "uses `!` negation",
+            "include pattern `!docs` uses `!` negation; use `ignore` to exclude paths",
         );
         assert_parse_error_contains(
-            "copy = [{ source = \"shared\", include = [\"\"] }]\n",
-            "include patterns cannot be blank",
+            "copy = [{ source = \"shared\", include = [\"  \"] }]\n",
+            "include pattern \"  \" is blank",
         );
         assert_parse_error_contains(
             "copy = [{ source = \"shared\", include = [\"# docs\"] }]\n",
-            "is a gitignore comment",
+            "include pattern `# docs` is a gitignore comment",
         );
     }
 
@@ -2614,6 +2633,22 @@ allow_failure = true
         assert_eq!(symlink.symlinks, None);
         assert_eq!(sync.compare, Some(SyncCompare::Metadata));
         assert_eq!(sync.delete, Some(false));
+    }
+
+    #[test]
+    fn file_operation_builders_should_name_include_fields_in_pattern_errors() {
+        let copy = FileOperation::copy(&context(), "source", "target", SourceSpan::new(0, 0, 1, 1))
+            .expect("copy should normalize");
+
+        let error = copy
+            .with_include(vec!["!docs".to_owned()])
+            .expect_err("negated include should fail");
+
+        assert_eq!(
+            error.to_string(),
+            "invalid copy file operation: include pattern `!docs` uses `!` negation; \
+             use `ignore` to exclude paths"
+        );
     }
 
     #[test]

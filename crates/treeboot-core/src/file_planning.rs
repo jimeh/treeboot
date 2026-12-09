@@ -12,7 +12,7 @@ use crate::path_filter::{
     PathIgnoreRules, PathIncludeRules, PatternListError, invalid_include_pattern,
     subtree_contains_included,
 };
-use crate::validation::OperationPatternList;
+use crate::validation::{OperationPatternList, include_issue_message};
 use crate::{
     ActionPlan, Error, FileOperationKind, PlanOrigin, PlannedFileOperation, PlannedFileStatus,
     Result,
@@ -189,7 +189,7 @@ fn operation_include_rules(
         if let Some(issue) = invalid_include_pattern(pattern) {
             return Err(Error::FileOperationInvalid {
                 operation: operation.operation().as_str(),
-                message: issue.message(pattern),
+                message: include_issue_message(issue, pattern, is_manual_plan(plan)),
             });
         }
     }
@@ -205,16 +205,19 @@ fn pattern_list_error(
     list: OperationPatternList,
     error: &PatternListError,
 ) -> Error {
-    let manual = matches!(plan.origin(), PlanOrigin::Manual { .. });
     Error::FileOperationInvalid {
         operation: operation.operation().as_str(),
         message: format!(
             "invalid {} pattern `{}`: {}",
-            list.label(manual),
+            list.label(is_manual_plan(plan)),
             error.entry(),
             error.kind()
         ),
     }
+}
+
+const fn is_manual_plan(plan: &ActionPlan) -> bool {
+    matches!(plan.origin(), PlanOrigin::Manual { .. })
 }
 
 fn plan_tree_entry(

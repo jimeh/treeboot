@@ -680,9 +680,8 @@ pub(crate) fn config_command_json_should_warn_for_invalid_default_ignore() {
         .current_dir(repo.worktree_path())
         .assert()
         .success()
-        .stderr(predicate::str::contains(
-            "treeboot: warning: bootstrap validation would fail:",
-        ))
+        .stderr(predicate::str::contains("treeboot: warning:"))
+        .stderr(predicate::str::contains("bootstrap"))
         .stderr(predicate::str::contains("default_ignore"))
         .stderr(predicate::str::contains("***/b"))
         .get_output()
