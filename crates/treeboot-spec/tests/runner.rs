@@ -6,6 +6,14 @@ use treeboot_spec::{
     CommandTemplate, Invocation, LocalProcessRunner, Runner, RunnerError, StdinMode, Termination,
 };
 
+/// Timeout for tests that assert output written before the deadline. The shell
+/// must start and write within it, so it leaves margin for scheduling delays
+/// on loaded CI hosts, where 100 ms proved too short. It stays far below the
+/// 30-second `sleep` in those tests, so returning near it still shows that the
+/// runner did not wait for the sleeping process.
+#[cfg(unix)]
+const OUTPUT_BEFORE_TIMEOUT: Duration = Duration::from_secs(2);
+
 fn shell_command(script: &str) -> CommandTemplate {
     #[cfg(unix)]
     {
@@ -60,7 +68,7 @@ fn local_runner_should_remove_environment_values() {
 #[cfg(unix)]
 fn local_runner_should_capture_partial_output_and_terminate_on_timeout() {
     let template = shell_command("printf before; printf error >&2; sleep 30; printf after");
-    let invocation = Invocation::new().timeout(Duration::from_millis(100));
+    let invocation = Invocation::new().timeout(OUTPUT_BEFORE_TIMEOUT);
 
     let output = LocalProcessRunner::new(template)
         .run(&invocation)
@@ -104,7 +112,7 @@ fn local_runner_should_ignore_broken_pipe_when_candidate_exits_early() {
 #[cfg(unix)]
 fn local_runner_timeout_should_cover_output_held_by_descendant_after_leader_exit() {
     let template = shell_command("(sleep 30) & printf leader-exited; exit 0");
-    let invocation = Invocation::new().timeout(Duration::from_millis(100));
+    let invocation = Invocation::new().timeout(OUTPUT_BEFORE_TIMEOUT);
     let started = std::time::Instant::now();
 
     let output = LocalProcessRunner::new(template)
@@ -113,7 +121,7 @@ fn local_runner_timeout_should_cover_output_held_by_descendant_after_leader_exit
 
     assert_eq!(output.termination(), Termination::TimedOut);
     assert_eq!(output.stdout(), b"leader-exited");
-    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(started.elapsed() < Duration::from_secs(10));
 }
 
 #[test]

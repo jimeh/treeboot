@@ -220,6 +220,7 @@ fn result_to_output(
 pub(crate) struct HostProcess {
     runner: LocalProcessRunner,
     invocation: Invocation,
+    minimum_timeout: Option<Duration>,
 }
 
 impl HostProcess {
@@ -254,10 +255,20 @@ impl HostProcess {
         self
     }
 
+    /// Uses at least `timeout` for this invocation, keeping a longer suite
+    /// invocation timeout.
+    pub(crate) fn timeout_at_least(&mut self, timeout: Duration) -> &mut Self {
+        self.minimum_timeout = Some(timeout);
+        self
+    }
+
     pub(crate) fn output(&mut self) -> io::Result<Output> {
         let context = context();
         if self.invocation.timeout_value().is_none() {
-            self.invocation = std::mem::take(&mut self.invocation).timeout(context.timeout);
+            let timeout = self
+                .minimum_timeout
+                .map_or(context.timeout, |minimum| minimum.max(context.timeout));
+            self.invocation = std::mem::take(&mut self.invocation).timeout(timeout);
         }
         let result = self.runner.run(&self.invocation).map_err(|error| {
             let message = format!("host subprocess failed: {error}");
@@ -276,6 +287,7 @@ pub(crate) fn host_process(program: impl AsRef<OsStr>) -> HostProcess {
     HostProcess {
         runner: LocalProcessRunner::new(CommandTemplate::new(program.as_ref().to_os_string())),
         invocation,
+        minimum_timeout: None,
     }
 }
 

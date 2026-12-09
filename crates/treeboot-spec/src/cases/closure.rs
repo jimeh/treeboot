@@ -1,5 +1,6 @@
 use predicates::prelude::*;
 use std::path::PathBuf;
+use std::time::Duration;
 use tempfile::TempDir;
 
 #[cfg(unix)]
@@ -15,6 +16,34 @@ const CLI_SPEC: &[&str] = &["#cli-surface-subcommands-and-one-default-path"];
 const SCHEMA_SPEC: &[&str] = &["#treeboot-schema"];
 const VERSION_SPEC: &[&str] = &["#treeboot-version"];
 const WORKTREE_SPEC: &[&str] = &["#treeboot-worktree"];
+
+/// Minimum timeout for the PowerShell preflight, which runs no candidate code.
+/// The first launch of PowerShell on a fresh host is slow: on fresh GitHub ARM
+/// Linux runners, it took 2 to 5 seconds and later launches under 0.5 seconds,
+/// even after dropping the page cache, and the whole completion case including
+/// this preflight took up to about 10 seconds. Paying that cost in the
+/// preflight keeps it out of the completion invocation, which runs the
+/// candidate and keeps the suite timeout.
+const POWERSHELL_PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Checks that PowerShell supports native argument completers, then warms the
+/// code the installed completion script uses: a native completer that calls
+/// `Invoke-Expression`, a native command, and `Remove-Item`. Loading that code
+/// on a cold host took seconds beyond the first launch itself.
+const POWERSHELL_PREFLIGHT: &str = concat!(
+    "if (-not (Get-Command Register-ArgumentCompleter -ErrorAction SilentlyContinue)) { exit 1 }; ",
+    "try { ",
+    "Register-ArgumentCompleter -Native -CommandName treeboot-spec-warmup -ScriptBlock { ",
+    "$env:TREEBOOT_SPEC_WARMUP = 'powershell'; ",
+    "$results = Invoke-Expression '& git --version'; ",
+    "Remove-Item Env:\\TREEBOOT_SPEC_WARMUP; ",
+    "$results | ForEach-Object { [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) } ",
+    "}; ",
+    "$line = 'treeboot-spec-warmup x'; ",
+    "$null = [System.Management.Automation.CommandCompletion]::CompleteInput($line, $line.Length, $null) ",
+    "} catch { }; ",
+    "exit 0",
+);
 
 pub(crate) const DEFINITIONS: &[CaseDefinition] = &[
     CaseDefinition::new(
@@ -384,7 +413,7 @@ fn confirm_teardown_through_terminal_input() {
 
 fn installed_fish_script_lists_root_sources() {
     require_completion_execution();
-    let fish = require_shell(&["fish"], "Fish", &["-c", "type -q complete"]);
+    let fish = require_shell(&["fish"], "Fish", &["-c", "type -q complete"], None);
     let (repo, _temp, script_path) = completion_fixture("fish", "fish");
     let completion = host_process(fish)
         .args([
@@ -407,8 +436,9 @@ fn installed_powershell_script_lists_root_sources() {
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            "if (-not (Get-Command Register-ArgumentCompleter -ErrorAction SilentlyContinue)) { exit 1 }",
+            POWERSHELL_PREFLIGHT,
         ],
+        Some(POWERSHELL_PREFLIGHT_TIMEOUT),
     );
     let (repo, _temp, script_path) = completion_fixture("powershell", "ps1");
     let completion = host_process(powershell)
@@ -437,6 +467,7 @@ fn installed_elvish_script_lists_root_sources() {
             "-c",
             "has-key $edit:completion:arg-completer treeboot",
         ],
+        None,
     );
     let (repo, _temp, script_path) = completion_fixture("elvish", "elv");
     let completion = host_process(elvish)
@@ -484,14 +515,26 @@ fn completion_fixture(
     (repo, temp, script_path)
 }
 
-fn require_shell(names: &[&str], label: &str, preflight_args: &[&str]) -> PathBuf {
+/// Finds a completion shell and runs its preflight, skipping the case when the
+/// shell or its completion runtime is unavailable. `preflight_timeout` raises
+/// the preflight's timeout to at least that value.
+fn require_shell(
+    names: &[&str],
+    label: &str,
+    preflight_args: &[&str],
+    preflight_timeout: Option<Duration>,
+) -> PathBuf {
     let Some(executable) = find_executable(names) else {
         skip(format!(
             "requires the {label} executable on the fixture host; none was found in PATH"
         ));
     };
-    let preflight = host_process(&executable)
-        .args(preflight_args)
+    let mut preflight = host_process(&executable);
+    preflight.args(preflight_args);
+    if let Some(timeout) = preflight_timeout {
+        preflight.timeout_at_least(timeout);
+    }
+    let preflight = preflight
         .output()
         .expect("located completion shell should launch");
     if !preflight.status.success() {
