@@ -329,15 +329,23 @@ pub(crate) fn config_command_yaml_should_print_normalized_config() {
         .expect("slug should be a string");
     assert!(!id.is_empty(), "ID should not be empty");
 
-    treeboot()
+    // Compare parsed values: YAML quotes string scalars that would otherwise
+    // resolve to another type, such as an all-digit worktree ID.
+    let yaml = treeboot()
         .args(["config", "--format", "yaml"])
         .current_dir(repo.worktree_path())
         .assert()
         .success()
-        .stdout(predicate::str::contains(format!("worktree_id: {id}")))
-        .stdout(predicate::str::contains(format!("worktree_slug: {slug}")))
-        .stdout(predicate::str::contains("commands:"))
-        .stdout(predicate::str::contains("run: mise install"));
+        .get_output()
+        .stdout
+        .clone();
+    let yaml: serde_json::Value = yaml_serde::from_slice(&yaml).expect("config YAML should parse");
+    assert_eq!(yaml["worktree_id"], id);
+    assert_eq!(yaml["worktree_slug"], slug);
+    assert_eq!(
+        yaml["config"]["commands"][0]["command"]["run"],
+        "mise install"
+    );
 }
 
 pub(crate) fn config_command_yaml_shortcut_should_print_normalized_config() {

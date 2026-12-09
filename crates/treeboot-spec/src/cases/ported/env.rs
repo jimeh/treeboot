@@ -73,19 +73,21 @@ pub(crate) fn env_should_print_child_environment_as_text_json_and_yaml() {
     assert!(json.get("TREEBOOT_STRICT").is_none());
     assert!(json.get("UNRELATED_TREEBOOT_TEST_VALUE").is_none());
 
-    treeboot()
+    // Compare parsed values: YAML quotes string scalars that would otherwise
+    // resolve to another type, such as an all-digit worktree ID.
+    let yaml = treeboot()
         .args(["env", "--format", "yaml"])
+        .env("TREEBOOT_STRICT", "true")
+        .env("UNRELATED_TREEBOOT_TEST_VALUE", "hidden")
         .current_dir(repo.worktree_path())
         .assert()
         .success()
         .stderr(predicate::str::is_empty())
-        .stdout(predicate::str::contains("TREEBOOT_ROOT_PATH:"))
-        .stdout(predicate::str::contains(format!(
-            "TREEBOOT_WORKTREE_ID: {id}"
-        )))
-        .stdout(predicate::str::contains(format!(
-            "TREEBOOT_WORKTREE_SLUG: {slug}"
-        )));
+        .get_output()
+        .stdout
+        .clone();
+    let yaml: serde_json::Value = yaml_serde::from_slice(&yaml).expect("env YAML should parse");
+    assert_eq!(yaml, json);
 }
 
 pub(crate) fn env_should_use_discovered_worktree_identifier_config() {
