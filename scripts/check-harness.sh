@@ -291,6 +291,10 @@ while IFS= read -r github_tool; do
   fi
 done < <(sed -nE '/version_prefix=/d; s/^"(github:[^"[]+)(\[[^"]*\])?" = .*/\1/p' mise.toml)
 
+if ! bash scripts/check-bun-version-sync.sh; then
+  fail "package.json packageManager is out of sync with mise's Bun"
+fi
+
 for crate_license in crates/treeboot/LICENSE crates/treeboot-core/LICENSE crates/treeboot-spec/LICENSE; do
   if ! cmp -s LICENSE "${crate_license}"; then
     fail "${crate_license} must match root LICENSE"

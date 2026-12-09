@@ -72,6 +72,8 @@ dependencies for small wrappers around the standard library.
   paired with the corresponding `mise lock rust` refresh.
 - Bun is the npm workspace package manager and development runtime. Mise owns
   the locked Bun executable; `bun.lock` owns JavaScript dependency resolutions.
+  `package.json` `packageManager` records the same Bun version, and Renovate
+  updates it together with the mise Bun pin.
 - TypeScript 7 and `@types/node` 22 define the Node.js 22 facade contract.
   `@types/bun` types the Bun-only build and release scripts, which are not
   shipped to consumers.

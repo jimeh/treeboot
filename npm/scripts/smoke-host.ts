@@ -1,13 +1,18 @@
+import { realpathSync } from "node:fs";
 import {
+  chmod,
   copyFile,
   mkdir,
   mkdtemp,
   readFile,
+  realpath,
   rename,
   rm,
+  stat,
+  symlink,
   writeFile,
 } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
@@ -40,6 +45,10 @@ const version = cargoContents.match(/^version = "([^"]+)"/m)?.[1];
 if (version === undefined) {
   throw new Error("Could not read Cargo package version");
 }
+
+const binaryVersionOutput = (
+  await runWithOutput([binaryPath, "--version"], root, process.env)
+).trim();
 
 const temporaryDirectory = await mkdtemp(join(tmpdir(), "treeboot-npm-smoke-"));
 try {
@@ -162,47 +171,221 @@ async function smokeInstall(
   if (localShims.length === 0) {
     throw new Error(`${manager} installed no local treeboot executable shim`);
   }
-  const environment =
-    manager === "bun"
-      ? await isolatedBunEnvironment(
-          localBinDirectory,
-          join(temporaryDirectory, "bun-launcher"),
-        )
-      : undefined;
-  const launcher =
+  assertNoAncestorTreebootShims(directory);
+  if (process.platform !== "win32") {
+    await assertLocalShimRunsFacadeBin(directory, localBinDirectory);
+  }
+  const launcherDirectory = join(temporaryDirectory, `${manager}-launcher`);
+  const runtimeDirectory =
+    process.platform === "win32"
+      ? undefined
+      : await linkNodeRuntime(directory, join(launcherDirectory, "runtime"));
+  const launch =
     manager === "npm"
-      ? ["npx", "--no-install", "treeboot", "--version"]
-      : [process.execPath, "x", "--no-install", "treeboot", "--version"];
-  const versionOutput = await runWithOutput(launcher, directory, environment);
+      ? await isolatedNpmLauncher(
+          localBinDirectory,
+          launcherDirectory,
+          runtimeDirectory,
+        )
+      : {
+          command: [process.execPath, "x", "--no-install", "treeboot"],
+          environment: await isolatedBunEnvironment(
+            localBinDirectory,
+            launcherDirectory,
+            runtimeDirectory,
+          ),
+        };
+  const versionOutput = await runWithOutput(
+    [...launch.command, "--version"],
+    directory,
+    launch.environment,
+  );
   if (!/^treeboot \S+/m.test(versionOutput)) {
     throw new Error(
       `${manager} installed treeboot shim returned no version output`,
     );
   }
+  // Bun only checks the pattern: where this version is published, `bun add`
+  // resolves a nested registry copy of the platform package.
+  if (manager === "npm" && versionOutput.trim() !== binaryVersionOutput) {
+    throw new Error(
+      `npm launcher printed '${versionOutput.trim()}', not the staged ` +
+        `binary's '${binaryVersionOutput}'`,
+    );
+  }
   console.log(versionOutput.trim());
 
   if (manager === "bun") {
-    if (environment === undefined) {
-      throw new Error("Bun launcher environment was not isolated");
-    }
-    await assertMissingLocalBunInstallFails(directory, localShims, environment);
+    await assertMissingLocalBunInstallFails(
+      directory,
+      localShims,
+      launch.environment,
+    );
+  } else if (process.platform !== "win32") {
+    // Windows has no executable bit to break the local shim with.
+    await assertBrokenLocalNpmShimFails(
+      directory,
+      localBinDirectory,
+      launcherDirectory,
+      runtimeDirectory,
+    );
   }
+}
+
+// npm and Bun put every ancestor's `node_modules/.bin` on the launcher PATH,
+// where PATH isolation cannot remove a treeboot shim. npm walks the physical
+// working directory, so a symlinked temp directory adds physical ancestors.
+function assertNoAncestorTreebootShims(directory: string): void {
+  for (const start of new Set([directory, realpathSync(directory)])) {
+    let ancestor = start;
+    while (dirname(ancestor) !== ancestor) {
+      ancestor = dirname(ancestor);
+      const shims = treebootShims(join(ancestor, "node_modules", ".bin"));
+      if (shims.length > 0) {
+        throw new Error(
+          `Launcher checks cannot be isolated from ancestor treeboot shims: ${shims.join(", ")}`,
+        );
+      }
+    }
+  }
+}
+
+// The launcher checks run, and the npm negative check changes the mode of,
+// whatever the local shim points at, so it must be the facade's own bin entry.
+async function assertLocalShimRunsFacadeBin(
+  directory: string,
+  localBinDirectory: string,
+): Promise<void> {
+  const facadeDirectory = join(directory, "node_modules", facadePackageName);
+  const facadeManifest = JSON.parse(
+    await readFile(join(facadeDirectory, "package.json"), "utf8"),
+  ) as { bin?: Record<string, string> };
+  const declaredBin = facadeManifest.bin?.treeboot;
+  if (declaredBin === undefined) {
+    throw new Error(`${facadePackageName} declares no treeboot bin entry`);
+  }
+  const shim = join(localBinDirectory, "treeboot");
+  const [shimTarget, facadeBin] = await Promise.all([
+    realpath(shim),
+    realpath(join(facadeDirectory, declaredBin)),
+  ]);
+  if (shimTarget !== facadeBin) {
+    throw new Error(
+      `Local treeboot shim ${shim} resolves to ${shimTarget}, not the facade bin ${facadeBin}`,
+    );
+  }
+}
+
+type Environment = Record<string, string | undefined>;
+
+function inheritedPath(): string {
+  return (
+    Object.keys(process.env)
+      .filter((key) => key.toLowerCase() === "path")
+      .map((key) => process.env[key])
+      .find((value) => value !== undefined) ?? ""
+  );
+}
+
+// A runtime directory goes right after the local bin; it holds no treeboot, so
+// the isolation keeps it.
+function isolatedEnvironment(
+  localBinDirectory: string,
+  searchPath: string,
+  runtimeDirectory: string | undefined,
+): { environment: Environment; path: string } {
+  const environment = { ...process.env };
+  const path = isolateTreebootPath(
+    localBinDirectory,
+    runtimeDirectory === undefined
+      ? searchPath
+      : `${runtimeDirectory}${delimiter}${searchPath}`,
+  );
+  replaceVariable(
+    environment,
+    process.platform === "win32" ? "Path" : "PATH",
+    path,
+  );
+  return { environment, path };
+}
+
+// `npx --no-install` falls back to the npm global prefix and the npx cache,
+// and its shell resolves the bin name from PATH, so a broken local shim could
+// otherwise pass through any global treeboot.
+async function isolatedNpmLauncher(
+  localBinDirectory: string,
+  privateDirectory: string,
+  runtimeDirectory: string | undefined,
+  searchPath = inheritedPath(),
+): Promise<{ command: string[]; environment: Environment }> {
+  const { environment, path } = isolatedEnvironment(
+    localBinDirectory,
+    searchPath,
+    runtimeDirectory,
+  );
+  const prefixDirectory = join(privateDirectory, "prefix");
+  const cacheDirectory = join(privateDirectory, "cache");
+  await mkdir(prefixDirectory, { recursive: true });
+  await mkdir(cacheDirectory, { recursive: true });
+  replaceVariable(environment, "npm_config_prefix", prefixDirectory);
+  replaceVariable(environment, "npm_config_cache", cacheDirectory);
+
+  // Launch npx from the isolated PATH so no removed entry starts it, and keep
+  // node there for the shim's `node` lookup. On POSIX the private runtime
+  // directory comes first; Windows cannot relink the runtime because `npx.cmd`
+  // finds node through its own directory.
+  const npx = Bun.which("npx", { PATH: path });
+  const node = Bun.which("node", { PATH: path });
+  if (npx === null || node === null) {
+    throw new Error(
+      "npm launcher check cannot be isolated: node and npx were not found on " +
+        "the isolated PATH, either because they are missing or because they " +
+        "only sit next to a treeboot executable",
+    );
+  }
+  return {
+    command: [npx, "--no-install", "treeboot"],
+    environment,
+  };
+}
+
+// node and npx often share a directory with a global treeboot, which PATH
+// isolation drops, and both launchers run the facade's `#!/usr/bin/env node`
+// CLI. Link the real executables into a private directory instead: asking node
+// for its own path sees through version-manager shims, which could re-add tool
+// directories to PATH if linked themselves. An npx installed elsewhere stays
+// reachable through the isolated PATH.
+async function linkNodeRuntime(
+  cwd: string,
+  runtimeDirectory: string,
+): Promise<string> {
+  const node = await realpath(
+    (
+      await runWithOutput(
+        ["node", "--print", "process.execPath"],
+        cwd,
+        process.env,
+      )
+    ).trim(),
+  );
+  await mkdir(runtimeDirectory, { recursive: true });
+  await symlink(node, join(runtimeDirectory, "node"));
+  const npx = await realpath(join(dirname(node), "npx")).catch(() => undefined);
+  if (npx !== undefined) {
+    await symlink(npx, join(runtimeDirectory, "npx"));
+  }
+  return runtimeDirectory;
 }
 
 async function isolatedBunEnvironment(
   localBinDirectory: string,
   privateDirectory: string,
-): Promise<Record<string, string | undefined>> {
-  const environment = { ...process.env };
-  const originalPath =
-    Object.keys(environment)
-      .filter((key) => key.toLowerCase() === "path")
-      .map((key) => environment[key])
-      .find((value) => value !== undefined) ?? "";
-  replaceVariable(
-    environment,
-    process.platform === "win32" ? "Path" : "PATH",
-    isolateTreebootPath(localBinDirectory, originalPath),
+  runtimeDirectory: string | undefined,
+): Promise<Environment> {
+  const { environment } = isolatedEnvironment(
+    localBinDirectory,
+    inheritedPath(),
+    runtimeDirectory,
   );
 
   // `bun x --no-install` also runs a tree that an earlier `bunx` left in its
@@ -220,7 +403,7 @@ async function isolatedBunEnvironment(
 }
 
 function replaceVariable(
-  environment: Record<string, string | undefined>,
+  environment: Environment,
   name: string,
   value: string,
 ): void {
@@ -235,7 +418,7 @@ function replaceVariable(
 async function assertMissingLocalBunInstallFails(
   directory: string,
   localShims: readonly string[],
-  environment: Record<string, string | undefined>,
+  environment: Environment,
 ): Promise<void> {
   // On POSIX, Bun 1.4.4 and later run an installed package's `bin` entry when
   // its `.bin` shim is missing, so hide the facade package along with the
@@ -267,6 +450,57 @@ async function assertMissingLocalBunInstallFails(
     for (const path of hidden) {
       await rename(`${path}.disabled`, path);
     }
+  }
+}
+
+async function assertBrokenLocalNpmShimFails(
+  directory: string,
+  localBinDirectory: string,
+  privateDirectory: string,
+  runtimeDirectory: string | undefined,
+): Promise<void> {
+  // A decoy ahead of the inherited PATH stands in for a global treeboot; the
+  // launcher must fail rather than fall through to it.
+  const decoyDirectory = join(temporaryDirectory, "npm-decoy");
+  await mkdir(decoyDirectory);
+  await writeFile(
+    join(decoyDirectory, "treeboot"),
+    "#!/bin/sh\necho 'treeboot decoy'\n",
+    { mode: 0o755 },
+  );
+  const launch = await isolatedNpmLauncher(
+    localBinDirectory,
+    privateDirectory,
+    runtimeDirectory,
+    `${decoyDirectory}${delimiter}${inheritedPath()}`,
+  );
+
+  // chmod and stat follow the `.bin` symlink to the facade's CLI script.
+  const shim = join(localBinDirectory, "treeboot");
+  const { mode } = await stat(shim);
+  try {
+    await chmod(shim, mode & 0o7666);
+    const child = Bun.spawn([...launch.command, "--version"], {
+      cwd: directory,
+      env: launch.environment,
+      stderr: "pipe",
+      stdout: "pipe",
+    });
+    const [status, stdout] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    if (status === 0) {
+      throw new Error(
+        `npm launcher resolved treeboot with the local shim non-executable: ${stdout.trim()}`,
+      );
+    }
+    console.log(
+      "npm launcher rejected a decoy treeboot with the local shim non-executable",
+    );
+  } finally {
+    await chmod(shim, mode & 0o7777);
   }
 }
 
@@ -317,11 +551,11 @@ async function run(command: readonly string[], cwd: string): Promise<void> {
 async function runWithOutput(
   command: readonly string[],
   cwd: string,
-  env?: Record<string, string | undefined>,
+  env: Environment,
 ): Promise<string> {
   const child = Bun.spawn([...command], {
     cwd,
-    ...(env === undefined ? {} : { env }),
+    env,
     stderr: "pipe",
     stdout: "pipe",
   });

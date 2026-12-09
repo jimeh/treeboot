@@ -15,6 +15,18 @@ module.exports = {
       managerFilePatterns: ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
       matchStrings: ['CI_MISE_VERSION: "(?<currentValue>[^"]+)"'],
     },
+    {
+      // Keeps packageManager on the Bun that the mise manager updates; the
+      // datasource and version extraction mirror Renovate's mise mapping. The
+      // leading newline and two-space indent match only the root key.
+      customType: "regex",
+      datasourceTemplate: "github-releases",
+      depNameTemplate: "bun",
+      extractVersionTemplate: "^bun-v(?<version>\\S+)$",
+      managerFilePatterns: ["/^package\\.json$/"],
+      matchStrings: ['\\n  "packageManager": "bun@(?<currentValue>[^"]+)"'],
+      packageNameTemplate: "oven-sh/bun",
+    },
   ],
   dependencyDashboard: { enabled: false },
   enabledManagers: ["custom.regex", "mise", "rust-toolchain"],
