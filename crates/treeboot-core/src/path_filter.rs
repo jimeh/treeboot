@@ -13,8 +13,9 @@ impl PathIgnoreRules {
     pub(crate) fn new(root: &Path, patterns: &[String]) -> Result<Self, ignore::Error> {
         let mut builder = ignore::gitignore::GitignoreBuilder::new(root);
         for pattern in patterns {
-            reject_unsupported_pattern_syntax(pattern)?;
-            builder.add_line(None, pattern)?;
+            for line in prepare_pattern(pattern)? {
+                add_prepared_line(&mut builder, pattern, &line)?;
+            }
         }
         let matcher = builder.build()?;
         let has_negation = matcher.num_whitelists() > 0;
@@ -44,42 +45,403 @@ const POSIX_CLASS_NAMES: [&str; 11] = [
 /// members than Git: its `space` adds vertical tab and form feed.
 const DIVERGENT_POSIX_CLASS_NAMES: [&str; 1] = ["space"];
 
-/// Rejects pattern syntax that the glob compiler and Git's wildmatch read
-/// differently, so every accepted pattern matches as Git does.
+/// The most patterns one entry's brace groups may expand to.
+const MAX_BRACE_EXPANSIONS: usize = 256;
+
+/// One gitignore line produced from a pattern entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PreparedLine {
+    /// The line handed to the gitignore builder.
+    line: String,
+    /// The pattern body without the negation marker or trimmed trailing
+    /// spaces, as Git would read it.
+    body: String,
+}
+
+/// Validates one pattern entry and returns the gitignore lines it stands for.
 ///
-/// A NUL anywhere in an entry, even a comment, is rejected because Git ends a
-/// pattern at its first NUL. Inside a bracket expression, the glob compiler
-/// reads `\` as a literal member where Git reads an escape, extends a range or
-/// named class through a following `-x` where Git reads the members `-` and
-/// `x`, reads the `[` of an unknown `[:name:]` as a literal where Git matches
-/// nothing, and ranges over non-ASCII characters where Git ranges over single
-/// UTF-8 bytes, so non-ASCII characters and the divergent named classes are
-/// rejected there as well. The scan follows wildmatch: outside a bracket
-/// expression `\` escapes the next character; inside, a leading `!` or `^`
-/// negates, a `]` right after the opening (and any negation) is a member, a
-/// `[` that ends a range is a member, and `[:` starts a named class only when
-/// the first `]` after it directly follows a `:` other than the one in `[:`.
-fn reject_unsupported_pattern_syntax(pattern: &str) -> Result<(), ignore::Error> {
-    if pattern.contains('\0') {
-        return Err(ignore::Error::Glob {
-            glob: Some(displayed_pattern(pattern).into_owned()),
-            err: "NUL (U+0000) is not supported in a path pattern".to_owned(),
-        });
+/// An entry without brace groups yields itself unchanged. An entry with brace
+/// groups yields one line per combination of alternatives; the entry's
+/// comment, negation, anchoring, trailing-space, and directory-only meaning
+/// carry over to every expansion, while text an alternative supplies is
+/// literal. Comments, blank entries, and a bare `!` yield no lines. Every
+/// error names the entry as written.
+fn prepare_pattern(entry: &str) -> Result<Vec<PreparedLine>, ignore::Error> {
+    if entry.contains('\0') {
+        return Err(pattern_syntax_error(
+            entry,
+            "NUL (U+0000) is not supported in a path pattern".to_owned(),
+        ));
+    }
+    // Comment lines are not patterns.
+    if entry.starts_with('#') {
+        return Ok(Vec::new());
     }
 
-    // Comment lines are not patterns; the gitignore builder skips them.
-    if pattern.starts_with('#') {
-        return Ok(());
+    let trimmed = trim_trailing_unescaped_spaces(entry);
+    let (negated, body) = match trimmed.strip_prefix('!') {
+        Some(body) => (true, body),
+        None => (false, trimmed),
+    };
+    if body.is_empty() {
+        return Ok(Vec::new());
+    }
+    if body.bytes().all(|byte| byte == b'/') {
+        return Err(pattern_syntax_error(
+            entry,
+            "a pattern made only of `/` matches nothing".to_owned(),
+        ));
     }
 
+    let segments = scan_pattern_body(body).map_err(|reason| pattern_syntax_error(entry, reason))?;
+    let has_groups = segments
+        .iter()
+        .any(|segment| matches!(segment, BodySegment::Group(_)));
+    let expansions = if has_groups {
+        expand_segments(&segments)
+    } else {
+        vec![body.to_owned()]
+    };
+
+    expansions
+        .into_iter()
+        .map(|expansion| {
+            check_expansion(&expansion).map_err(|reason| pattern_syntax_error(entry, reason))?;
+            let line = if has_groups {
+                expansion_line(negated, &expansion)
+            } else {
+                entry.to_owned()
+            };
+            Ok(PreparedLine {
+                line,
+                body: expansion,
+            })
+        })
+        .collect()
+}
+
+/// Adds one prepared line, naming `entry` in any glob error.
+fn add_prepared_line(
+    builder: &mut ignore::gitignore::GitignoreBuilder,
+    entry: &str,
+    line: &PreparedLine,
+) -> Result<(), ignore::Error> {
+    builder
+        .add_line(None, &line.line)
+        .map(|_| ())
+        .map_err(|error| match error {
+            ignore::Error::Glob { err, .. } => pattern_syntax_error(entry, err),
+            other => other,
+        })
+}
+
+/// Returns `pattern` without its trailing spaces, unless a `\` escapes them,
+/// as Git trims a `.gitignore` line.
+fn trim_trailing_unescaped_spaces(pattern: &str) -> &str {
     let bytes = pattern.as_bytes();
+    let mut last_space = None;
     let mut index = 0;
     while index < bytes.len() {
-        index = match bytes[index] {
-            b'\\' => index + 2,
-            b'[' => scan_bracket_expression(pattern, index + 1)?,
-            _ => index + 1,
+        match bytes[index] {
+            b'\\' if index + 1 >= bytes.len() => return pattern,
+            b'\\' => {
+                index += 2;
+                last_space = None;
+            }
+            b' ' => {
+                last_space.get_or_insert(index);
+                index += 1;
+            }
+            _ => {
+                last_space = None;
+                index += 1;
+            }
+        }
+    }
+
+    &pattern[..last_space.unwrap_or(bytes.len())]
+}
+
+/// A piece of a pattern body: literal text, or a brace group's alternatives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BodySegment<'a> {
+    Literal(&'a str),
+    Group(Vec<&'a str>),
+}
+
+/// An open brace group during [`scan_pattern_body`].
+struct OpenGroup<'a> {
+    alternatives: Vec<&'a str>,
+    alternative_start: usize,
+    /// Whether the text before the group can end with an unescaped `*`.
+    star_before: bool,
+    /// Whether any finished alternative ends with an unescaped `*`.
+    star_after: bool,
+}
+
+/// Scans a pattern body from left to right, rejecting bracket-expression
+/// constructs Git reads differently and splitting brace groups from literal
+/// text. The scan follows wildmatch: outside a bracket expression `\` escapes
+/// the next character and an unescaped `[` opens a bracket expression, so
+/// `{`, `}`, and `,` inside a bracket expression or after a `\` are literal.
+///
+/// Groups must not nest or contain `/`, need at least two non-empty
+/// alternatives, and must not create a run of `*` that the entry does not
+/// contain as written: no alternative may contain two adjacent unescaped `*`,
+/// and an unescaped `*` at either end of an alternative must not touch one
+/// directly outside the group.
+fn scan_pattern_body(body: &str) -> Result<Vec<BodySegment<'_>>, String> {
+    let bytes = body.as_bytes();
+    let mut segments = Vec::new();
+    let mut literal_start = 0;
+    let mut group: Option<OpenGroup<'_>> = None;
+    // Whether the previous token is an unescaped `*`, or a group with an
+    // alternative ending in one.
+    let mut previous_star = false;
+    // Whether the previous token closed a group.
+    let mut previous_group_end = false;
+    let mut expansions: usize = 1;
+    let mut index = 0;
+
+    while index < bytes.len() {
+        let mut star = false;
+        let mut group_end = false;
+        match bytes[index] {
+            b'\\' => {
+                if group.is_some() && bytes.get(index + 1) == Some(&b'/') {
+                    return Err(slash_in_group_reason());
+                }
+                index += 2;
+            }
+            b'[' => {
+                let end = scan_bracket_expression(body, index + 1)?;
+                if group.is_some() && bytes[index..end].contains(&b'/') {
+                    return Err(slash_in_group_reason());
+                }
+                index = end;
+            }
+            b'*' => {
+                if let Some(open) = &group {
+                    if previous_star {
+                        return Err(
+                            "a run of two or more `*` is not supported inside a brace group"
+                                .to_owned(),
+                        );
+                    }
+                    if index == open.alternative_start && open.star_before {
+                        return Err(star_touch_reason());
+                    }
+                } else if previous_star && previous_group_end {
+                    return Err(star_touch_reason());
+                }
+                star = true;
+                index += 1;
+            }
+            b'{' => {
+                if group.is_some() {
+                    return Err("nested brace groups are not supported".to_owned());
+                }
+                if literal_start < index {
+                    segments.push(BodySegment::Literal(&body[literal_start..index]));
+                }
+                group = Some(OpenGroup {
+                    alternatives: Vec::new(),
+                    alternative_start: index + 1,
+                    star_before: previous_star,
+                    star_after: false,
+                });
+                index += 1;
+            }
+            b',' if group.is_some() => {
+                if let Some(open) = &mut group {
+                    open.alternatives.push(&body[open.alternative_start..index]);
+                    open.star_after |= previous_star;
+                    open.alternative_start = index + 1;
+                }
+                index += 1;
+            }
+            b'}' => {
+                let Some(mut open) = group.take() else {
+                    return Err("unmatched `}`; escape a literal `}` as `\\}`".to_owned());
+                };
+                open.alternatives.push(&body[open.alternative_start..index]);
+                open.star_after |= previous_star;
+                if open.alternatives.len() < 2 {
+                    return Err(
+                        "a brace group needs at least two alternatives; escape literal \
+                                braces as `\\{` and `\\}`"
+                            .to_owned(),
+                    );
+                }
+                if open
+                    .alternatives
+                    .iter()
+                    .any(|alternative| alternative.is_empty())
+                {
+                    return Err("empty brace group alternatives are not supported".to_owned());
+                }
+                expansions = expansions.saturating_mul(open.alternatives.len());
+                if expansions > MAX_BRACE_EXPANSIONS {
+                    return Err(format!(
+                        "brace groups expand to more than {MAX_BRACE_EXPANSIONS} patterns"
+                    ));
+                }
+                star = open.star_after;
+                group_end = true;
+                segments.push(BodySegment::Group(open.alternatives));
+                literal_start = index + 1;
+                index += 1;
+            }
+            b'/' if group.is_some() => return Err(slash_in_group_reason()),
+            _ => index += 1,
+        }
+        // A group opener or separator starts a new alternative, so it leaves
+        // both flags clear.
+        previous_star = star;
+        previous_group_end = group_end;
+    }
+
+    if group.is_some() {
+        return Err("unclosed brace group; escape a literal `{` as `\\{`".to_owned());
+    }
+    if literal_start < bytes.len() {
+        segments.push(BodySegment::Literal(&body[literal_start..]));
+    }
+
+    Ok(segments)
+}
+
+fn slash_in_group_reason() -> String {
+    "`/` is not supported inside a brace group".to_owned()
+}
+
+fn star_touch_reason() -> String {
+    "a `*` at the edge of a brace group alternative must not touch a `*` outside the group"
+        .to_owned()
+}
+
+/// Returns every combination of group alternatives, earlier groups varying
+/// slowest.
+fn expand_segments(segments: &[BodySegment<'_>]) -> Vec<String> {
+    let mut expansions = vec![String::new()];
+    for segment in segments {
+        expansions = match segment {
+            BodySegment::Literal(text) => expansions
+                .into_iter()
+                .map(|mut expansion| {
+                    expansion.push_str(text);
+                    expansion
+                })
+                .collect(),
+            BodySegment::Group(alternatives) => expansions
+                .iter()
+                .flat_map(|prefix| {
+                    alternatives
+                        .iter()
+                        .map(move |alternative| format!("{prefix}{alternative}"))
+                })
+                .collect(),
         };
+    }
+
+    expansions
+}
+
+/// Builds the gitignore line for an expansion so the builder reads only the
+/// entry's own prefix and trailing spaces as syntax: a leading `!` or `#` that
+/// an alternative supplies is escaped, and trailing spaces it supplies are
+/// kept by writing the last one as the bracket expression `[ ]`.
+///
+/// The last space is not escaped as `\ `: after a run of `*`, the glob
+/// compiler would read that `\` as a path separator on Windows and make the
+/// run match across directories. The `\` before a leading `!` or `#` never
+/// touches a `*`.
+fn expansion_line(negated: bool, expansion: &str) -> String {
+    let mut line = String::with_capacity(expansion.len() + 4);
+    if negated {
+        line.push('!');
+    }
+    if expansion.starts_with(['!', '#']) {
+        line.push('\\');
+    }
+    if trim_trailing_unescaped_spaces(expansion).len() < expansion.len() {
+        // Protecting the last space keeps every space before it as well.
+        line.push_str(&expansion[..expansion.len() - 1]);
+        line.push_str("[ ]");
+    } else {
+        line.push_str(expansion);
+    }
+
+    line
+}
+
+/// Rejects a pattern body, after brace expansion, whose final `/` or `*` runs
+/// the glob compiler reads differently from Git.
+///
+/// A final `/` directly after `\` is rejected: Git removes the `/` before it
+/// reads escapes, so after an odd number of `\` the pattern ends in a dangling
+/// `\` that matches nothing, and after an even number it matches a directory
+/// whose name ends in `\`, while the glob compiler drops the `\` as if it
+/// escaped the `/`. A body ending in `//` is rejected because Git matches
+/// nothing with it, while the glob compiler reads `**//` as matching every
+/// directory. A run of two or more unescaped `*` next to a `\` is
+/// rejected everywhere, since the glob compiler reads `\` there as a
+/// separator on Windows. In a pattern with a `/` other than a final one, Git
+/// reads a run of two or more `*` as matching across directories when the run
+/// starts the pattern (after an anchoring `/`), follows a `/`, or is the first
+/// of `*`, `?`, `[`, or `\` in the pattern, and ends the pattern or precedes a
+/// `/`; such a run must be exactly `**` that starts the pattern or follows a
+/// `/`, the only form the glob compiler also reads as recursive.
+fn check_expansion(body: &str) -> Result<(), String> {
+    if body.ends_with("\\/") {
+        return Err("a final `/` directly after `\\` is not supported".to_owned());
+    }
+
+    if body.ends_with("//") {
+        return Err("a pattern ending in `//` matches nothing; remove the extra `/`".to_owned());
+    }
+
+    let pattern = body.strip_suffix('/').unwrap_or(body);
+    let pathname = pattern.contains('/');
+    let pattern = pattern.strip_prefix('/').unwrap_or(pattern);
+    let bytes = pattern.as_bytes();
+    let first_wildcard = bytes
+        .iter()
+        .position(|byte| matches!(byte, b'*' | b'?' | b'[' | b'\\'));
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' => index += 2,
+            b'[' => index = scan_bracket_expression(pattern, index + 1)?,
+            b'*' => {
+                let start = index;
+                while bytes.get(index) == Some(&b'*') {
+                    index += 1;
+                }
+                if index - start < 2 {
+                    continue;
+                }
+                let before = start.checked_sub(1).map(|position| bytes[position]);
+                let after = bytes.get(index).copied();
+                if before == Some(b'\\') || after == Some(b'\\') {
+                    return Err("a run of two or more `*` next to `\\` is not supported".to_owned());
+                }
+                let starts_segment = start == 0 || before == Some(b'/');
+                // Git also reads a run before `\/` as recursive; the check
+                // above already rejects every run next to `\`.
+                let ends_segment = after.is_none_or(|byte| byte == b'/');
+                let git_recursive =
+                    (starts_segment || Some(start) == first_wildcard) && ends_segment;
+                if pathname && git_recursive && !(index - start == 2 && starts_segment) {
+                    return Err(
+                        "a run of `*` that Git reads as matching across directories \
+                                must be exactly `**` as a whole path segment"
+                            .to_owned(),
+                    );
+                }
+            }
+            _ => index += 1,
+        }
     }
 
     Ok(())
@@ -99,7 +461,7 @@ enum PreviousMember {
 /// Scans a bracket expression whose members start at `start` and returns the
 /// index just past its closing `]`. An unclosed expression is rejected: the
 /// glob compiler reads its `[` as a literal, while Git matches nothing.
-fn scan_bracket_expression(pattern: &str, start: usize) -> Result<usize, ignore::Error> {
+fn scan_bracket_expression(pattern: &str, start: usize) -> Result<usize, String> {
     let bytes = pattern.as_bytes();
     let mut index = start;
     if matches!(bytes.get(index), Some(b'!' | b'^')) {
@@ -115,7 +477,7 @@ fn scan_bracket_expression(pattern: &str, start: usize) -> Result<usize, ignore:
     while let Some(&byte) = bytes.get(index) {
         match byte {
             b']' if index != first => return Ok(index + 1),
-            b'\\' => return Err(backslash_in_bracket_error(pattern)),
+            b'\\' => return Err(backslash_in_bracket_reason()),
             b'-' if bytes.get(index + 1).is_some_and(|&next| next != b']') => match previous {
                 PreviousMember::None => {
                     index += 1;
@@ -125,19 +487,18 @@ fn scan_bracket_expression(pattern: &str, start: usize) -> Result<usize, ignore:
                     // The next character ends the range, even a `[`.
                     let end = index + 1;
                     if bytes[end] == b'\\' {
-                        return Err(backslash_in_bracket_error(pattern));
+                        return Err(backslash_in_bracket_reason());
                     }
                     if !bytes[end].is_ascii() {
-                        return Err(non_ascii_in_bracket_error(pattern));
+                        return Err(non_ascii_in_bracket_reason());
                     }
                     index = end + 1;
                     previous = PreviousMember::Set;
                 }
                 PreviousMember::Set => {
-                    return Err(pattern_syntax_error(
-                        pattern,
-                        "`-` after a range or POSIX class must be the last member".to_owned(),
-                    ));
+                    return Err(
+                        "`-` after a range or POSIX class must be the last member".to_owned()
+                    );
                 }
             },
             b'[' if bytes.get(index + 1) == Some(&b':') => {
@@ -156,19 +517,13 @@ fn scan_bracket_expression(pattern: &str, start: usize) -> Result<usize, ignore:
                 if close < bytes.len() && close > name_start && bytes[close - 1] == b':' {
                     let name = &pattern[name_start..close - 1];
                     if DIVERGENT_POSIX_CLASS_NAMES.contains(&name) {
-                        return Err(pattern_syntax_error(
-                            pattern,
-                            format!(
-                                "POSIX character class `[:{name}:]` is not supported because \
-                                 it does not match as Git does; list the characters instead"
-                            ),
+                        return Err(format!(
+                            "POSIX character class `[:{name}:]` is not supported because it \
+                             does not match as Git does; list the characters instead"
                         ));
                     }
                     if !POSIX_CLASS_NAMES.contains(&name) {
-                        return Err(pattern_syntax_error(
-                            pattern,
-                            format!("unknown POSIX character class `[:{name}:]`"),
-                        ));
+                        return Err(format!("unknown POSIX character class `[:{name}:]`"));
                     }
                     index = close + 1;
                     previous = PreviousMember::Set;
@@ -177,7 +532,7 @@ fn scan_bracket_expression(pattern: &str, start: usize) -> Result<usize, ignore:
                     previous = PreviousMember::Single;
                 }
             }
-            byte if !byte.is_ascii() => return Err(non_ascii_in_bracket_error(pattern)),
+            byte if !byte.is_ascii() => return Err(non_ascii_in_bracket_reason()),
             _ => {
                 index += 1;
                 previous = PreviousMember::Single;
@@ -185,10 +540,7 @@ fn scan_bracket_expression(pattern: &str, start: usize) -> Result<usize, ignore:
         }
     }
 
-    Err(pattern_syntax_error(
-        pattern,
-        "unclosed bracket expression; escape a literal `[` as `\\[`".to_owned(),
-    ))
+    Err("unclosed bracket expression; escape a literal `[` as `\\[`".to_owned())
 }
 
 /// Returns `pattern` with each NUL shown as `\u0000`, the TOML escape, so
@@ -201,23 +553,18 @@ fn displayed_pattern(pattern: &str) -> Cow<'_, str> {
     }
 }
 
-fn backslash_in_bracket_error(pattern: &str) -> ignore::Error {
-    pattern_syntax_error(
-        pattern,
-        "`\\` is not supported inside a bracket expression".to_owned(),
-    )
+fn backslash_in_bracket_reason() -> String {
+    "`\\` is not supported inside a bracket expression".to_owned()
 }
 
-fn non_ascii_in_bracket_error(pattern: &str) -> ignore::Error {
-    pattern_syntax_error(
-        pattern,
-        "non-ASCII characters are not supported inside a bracket expression".to_owned(),
-    )
+fn non_ascii_in_bracket_reason() -> String {
+    "non-ASCII characters are not supported inside a bracket expression".to_owned()
 }
 
-fn pattern_syntax_error(pattern: &str, reason: String) -> ignore::Error {
+/// Returns a glob error that names the entry as written and gives `reason`.
+fn pattern_syntax_error(entry: &str, reason: String) -> ignore::Error {
     ignore::Error::Glob {
-        glob: Some(pattern.to_owned()),
+        glob: Some(displayed_pattern(entry).into_owned()),
         err: reason,
     }
 }
@@ -293,15 +640,14 @@ enum ViabilitySegment {
 impl PathIncludeRules {
     pub(crate) fn new(root: &Path, patterns: &[String]) -> Result<Self, ignore::Error> {
         let mut builder = ignore::gitignore::GitignoreBuilder::new(root);
+        let mut viability = Vec::with_capacity(patterns.len());
         for pattern in patterns {
-            reject_unsupported_pattern_syntax(pattern)?;
-            builder.add_line(None, pattern)?;
+            for line in prepare_pattern(pattern)? {
+                add_prepared_line(&mut builder, pattern, &line)?;
+                viability.push(pattern_viability(&line.body));
+            }
         }
         let matcher = builder.build()?;
-        let viability = patterns
-            .iter()
-            .map(|pattern| pattern_viability(pattern))
-            .collect();
 
         Ok(Self { matcher, viability })
     }
@@ -329,21 +675,24 @@ impl PathIncludeRules {
     }
 }
 
-fn pattern_viability(pattern: &str) -> PatternViability {
-    let trimmed = pattern.strip_suffix('/').unwrap_or(pattern);
-    // Only a leading or middle separator anchors a gitignore pattern; a
-    // slash-free pattern matches at any depth and disables pruning.
+/// Returns the viability of a pattern body without its negation marker or
+/// trimmed trailing spaces.
+fn pattern_viability(body: &str) -> PatternViability {
+    let trimmed = body.strip_suffix('/').unwrap_or(body);
+    // Only a leading or middle separator anchors a gitignore pattern, even one
+    // inside a bracket expression; a slash-free pattern matches at any depth
+    // and disables pruning.
     if !trimmed.contains('/') {
         return PatternViability::Always;
     }
 
     let anchored = trimmed.strip_prefix('/').unwrap_or(trimmed);
-    let segments = anchored
-        .split('/')
+    let segments = split_path_segments(anchored)
+        .into_iter()
         .map(|segment| {
             if segment == "**" {
                 ViabilitySegment::DoubleStar
-            } else if segment.contains(['*', '?', '[', ']', '{', '}', '\\']) {
+            } else if segment.contains(['*', '?', '[', ']', '\\']) {
                 // Non-literal segments are conservatively viable so pruning
                 // never under-approximates.
                 ViabilitySegment::Wildcard
@@ -354,6 +703,37 @@ fn pattern_viability(pattern: &str) -> PatternViability {
         .collect();
 
     PatternViability::Segments(segments)
+}
+
+/// Splits a validated pattern at each `/` outside a bracket expression. A
+/// bracket expression never matches `/`, so its `/` members do not separate
+/// path components. An escaped `/` still matches a separator, so it splits
+/// too, leaving the escaping `\\` in a conservatively wildcard segment.
+fn split_path_segments(pattern: &str) -> Vec<&str> {
+    let bytes = pattern.as_bytes();
+    let mut segments = Vec::new();
+    let mut segment_start = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' if bytes.get(index + 1) == Some(&b'/') => index += 1,
+            b'\\' => index += 2,
+            // Patterns are validated before viability, so the expression
+            // closes; the fallback keeps the rest in one wildcard segment.
+            b'[' => {
+                index = scan_bracket_expression(pattern, index + 1).unwrap_or(bytes.len());
+            }
+            b'/' => {
+                segments.push(&pattern[segment_start..index]);
+                segment_start = index + 1;
+                index += 1;
+            }
+            _ => index += 1,
+        }
+    }
+    segments.push(&pattern[segment_start..]);
+
+    segments
 }
 
 fn dir_viable(components: &[&str], segments: &[ViabilitySegment]) -> bool {
@@ -604,7 +984,7 @@ mod tests {
         ];
         for pattern in accepted {
             assert!(
-                reject_unsupported_pattern_syntax(pattern).is_ok(),
+                prepare_pattern(pattern).is_ok(),
                 "`{pattern}` should be accepted"
             );
         }
@@ -668,8 +1048,8 @@ mod tests {
             ("![abc", UNCLOSED),
         ];
         for (pattern, reason) in rejected {
-            let error = reject_unsupported_pattern_syntax(pattern)
-                .expect_err(&format!("`{pattern}` should be rejected"));
+            let error =
+                prepare_pattern(pattern).expect_err(&format!("`{pattern}` should be rejected"));
             assert_eq!(
                 error.to_string(),
                 format!("error parsing glob '{pattern}': {reason}"),
@@ -686,8 +1066,8 @@ mod tests {
             ("x[\0]", r"x[\u0000]"),
             ("#comment\0", r"#comment\u0000"),
         ] {
-            let error = reject_unsupported_pattern_syntax(pattern)
-                .expect_err(&format!("`{shown}` should be rejected"));
+            let error =
+                prepare_pattern(pattern).expect_err(&format!("`{shown}` should be rejected"));
             assert_eq!(
                 error.to_string(),
                 format!(
@@ -712,10 +1092,10 @@ mod tests {
         let openers = "[:".repeat(10_000);
 
         let unclassed = format!("x[{openers}x]");
-        assert!(reject_unsupported_pattern_syntax(&unclassed).is_ok());
+        assert!(prepare_pattern(&unclassed).is_ok());
 
         let unknown = format!("x[{openers}x:]");
-        let error = reject_unsupported_pattern_syntax(&unknown)
+        let error = prepare_pattern(&unknown)
             .expect_err("a name ending in `:]` should be an unknown class");
         assert!(error.to_string().contains("unknown POSIX character class"));
     }
@@ -985,13 +1365,337 @@ mod tests {
     }
 
     #[test]
-    fn viability_should_treat_brace_segments_conservatively() {
+    fn viability_should_walk_each_brace_expansion() {
         let rules = include_rules(&["configs/{a,b}/app.toml"]);
 
         assert!(rules.dir_may_contain_matches(Path::new("configs")));
         assert!(rules.dir_may_contain_matches(Path::new("configs/a")));
-        assert!(rules.dir_may_contain_matches(Path::new("configs/other")));
+        assert!(rules.dir_may_contain_matches(Path::new("configs/b")));
+        assert!(!rules.dir_may_contain_matches(Path::new("configs/other")));
         assert!(!rules.dir_may_contain_matches(Path::new("vendor")));
+    }
+
+    #[test]
+    fn viability_should_read_trimmed_unanchored_patterns() {
+        // Without its trailing space, `a7/` is a directory-only pattern that
+        // matches at any depth.
+        let rules = include_rules(&["a7/ "]);
+
+        assert!(rules.is_included(Path::new("x/a7"), true));
+        assert!(rules.dir_may_contain_matches(Path::new("x")));
+    }
+
+    #[test]
+    fn viability_should_not_split_inside_bracket_expressions() {
+        let rules = include_rules(&["/[a/]/mid/deep/file"]);
+
+        assert!(rules.is_included(Path::new("a/mid/deep/file"), false));
+        assert!(rules.dir_may_contain_matches(Path::new("a")));
+        assert!(rules.dir_may_contain_matches(Path::new("a/mid")));
+        assert!(rules.dir_may_contain_matches(Path::new("a/mid/deep")));
+        assert!(!rules.dir_may_contain_matches(Path::new("a/other")));
+    }
+
+    #[test]
+    fn viability_should_split_escaped_slashes_conservatively() {
+        let rules = include_rules(&[r"a\/b/c"]);
+
+        assert!(rules.is_included(Path::new("a/b/c"), false));
+        assert!(rules.dir_may_contain_matches(Path::new("a")));
+        assert!(rules.dir_may_contain_matches(Path::new("a/b")));
+    }
+
+    fn prepared_lines(entry: &str) -> Vec<String> {
+        prepare_pattern(entry)
+            .unwrap_or_else(|error| panic!("`{entry}` should be accepted: {error}"))
+            .into_iter()
+            .map(|line| line.line)
+            .collect()
+    }
+
+    #[test]
+    fn prepare_pattern_should_pass_entries_without_groups_unchanged() {
+        for entry in ["tmp ", "!keep", r"\{a,b\}", "a,b", "[{,}]x", "!!x", r"\!x"] {
+            assert_eq!(prepared_lines(entry), [entry]);
+        }
+        for entry in ["# comment {", "", "   ", "!", "! "] {
+            assert!(prepared_lines(entry).is_empty(), "`{entry}` is inert");
+        }
+    }
+
+    #[test]
+    fn prepare_pattern_should_expand_groups_in_order() {
+        assert_eq!(prepared_lines("{a,b}{c,d}"), ["ac", "ad", "bc", "bd"]);
+        assert_eq!(prepared_lines("!/x/{a,b}/ "), ["!/x/a/", "!/x/b/"]);
+        assert_eq!(prepared_lines(r"{a\,b,c}"), [r"a\,b", "c"]);
+        assert_eq!(prepared_lines("{[,}]x,y}"), ["[,}]x", "y"]);
+    }
+
+    #[test]
+    fn brace_groups_should_match_as_their_expansions() {
+        let expanded = rules(&["*.{log,tmp}", "/{a,b}/", "x[{,]{c,d}"]);
+        assert!(expanded.is_ignored(Path::new("app.log"), false));
+        assert!(expanded.is_ignored(Path::new("nested/app.tmp"), false));
+        assert!(!expanded.is_ignored(Path::new("app.txt"), false));
+        assert!(!expanded.is_ignored(Path::new("app.{log,tmp}"), false));
+        assert!(expanded.is_ignored(Path::new("a"), true));
+        assert!(!expanded.is_ignored(Path::new("a"), false));
+        assert!(!expanded.is_ignored(Path::new("nested/b"), true));
+        assert!(expanded.is_ignored(Path::new("x{c"), false));
+        assert!(expanded.is_ignored(Path::new("x,d"), false));
+        assert!(!expanded.is_ignored(Path::new("xc"), false));
+
+        let escaped = rules(&[r"\{a\,b\}"]);
+        assert!(escaped.is_ignored(Path::new("{a,b}"), false));
+        assert!(!escaped.is_ignored(Path::new("a"), false));
+
+        let literal_comma = rules(&[r"{a\,b,c}"]);
+        assert!(literal_comma.is_ignored(Path::new("a,b"), false));
+        assert!(literal_comma.is_ignored(Path::new("c"), false));
+        assert!(!literal_comma.is_ignored(Path::new("a"), false));
+
+        let negated = rules(&["*", "!{a,ab}"]);
+        assert!(negated.has_negation());
+        assert!(!negated.is_ignored(Path::new("a"), false));
+        assert!(!negated.is_ignored(Path::new("ab"), false));
+        assert!(negated.is_ignored(Path::new("b"), false));
+    }
+
+    #[test]
+    fn brace_alternatives_should_keep_prefixes_and_trailing_spaces_literal() {
+        assert_eq!(prepared_lines("{!a,#b,c  }"), [r"\!a", r"\#b", "c [ ]"]);
+        assert_eq!(prepared_lines("!{a ,b}"), ["!a[ ]", "!b"]);
+        assert_eq!(prepared_lines("!{!a,b}"), [r"!\!a", "!b"]);
+
+        let literal = rules(&["{!a,#b,c  }"]);
+        assert!(!literal.has_negation());
+        assert!(literal.is_ignored(Path::new("!a"), false));
+        assert!(literal.is_ignored(Path::new("#b"), false));
+        assert!(literal.is_ignored(Path::new("c  "), false));
+        assert!(!literal.is_ignored(Path::new("a"), false));
+        assert!(!literal.is_ignored(Path::new("c"), false));
+        assert!(!literal.is_ignored(Path::new("c "), false));
+
+        // The entry's own trailing spaces are trimmed before expansion.
+        let trimmed = rules(&["{a,b}  "]);
+        assert!(trimmed.is_ignored(Path::new("a"), false));
+        assert!(!trimmed.is_ignored(Path::new("a  "), false));
+    }
+
+    /// Returns whether a `\` in `line` directly precedes or follows a `*`.
+    fn backslash_touches_star(line: &str) -> bool {
+        line.as_bytes()
+            .windows(2)
+            .any(|pair| matches!(pair, [b'\\', b'*'] | [b'*', b'\\']))
+    }
+
+    #[test]
+    fn prepared_lines_should_not_put_generated_backslashes_next_to_stars() {
+        // Alternatives that supply a trailing space, `!`, or `#` next to a
+        // run of `*`. A `\` there would read as a separator on Windows.
+        for entry in [
+            "/x/**{ ,z}",
+            "x/**{  ,z}",
+            "!/x/**{ ,z}",
+            "**{ ,z}",
+            "a**{b ,c}",
+            "*{ ,z}",
+            "{!,#}**",
+            "!{!,#}*",
+            "{!a,#b}/**",
+            "**/{!a,#b}",
+        ] {
+            for line in prepared_lines(entry) {
+                assert!(
+                    !backslash_touches_star(&line),
+                    "`{entry}` produced the builder line `{line}`"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn brace_alternative_trailing_space_should_not_make_star_runs_recursive() {
+        let rules = rules(&["/x/**{ ,z}"]);
+        assert!(rules.is_ignored(Path::new("x/keep "), false));
+        assert!(rules.is_ignored(Path::new("x/z"), false));
+        assert!(!rules.is_ignored(Path::new("x/dir/ "), false));
+        assert!(!rules.is_ignored(Path::new("x/dir/z"), false));
+        assert!(!rules.is_ignored(Path::new("x/keep"), false));
+    }
+
+    #[test]
+    fn brace_groups_should_cap_expansions() {
+        let groups = |count: usize| "{a,b}".repeat(count);
+        // 2^8 = 256 expansions are accepted; 2^9 = 512 are not.
+        assert_eq!(prepared_lines(&groups(8)).len(), 256);
+        assert_eq!(
+            prepared_lines("{a,b,c,d}{a,b,c,d}{a,b,c,d}{a,b,c,d}").len(),
+            256
+        );
+
+        let error = prepare_pattern(&groups(9)).expect_err("512 expansions should fail");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "error parsing glob '{}': brace groups expand to more than 256 patterns",
+                groups(9)
+            )
+        );
+        // One group of 257 alternatives is one expansion over the cap.
+        let alternatives = |count: usize| {
+            let names = (0..count).map(|n| format!("a{n}")).collect::<Vec<_>>();
+            format!("{{{}}}", names.join(","))
+        };
+        assert_eq!(prepared_lines(&alternatives(256)).len(), 256);
+        let error = prepare_pattern(&alternatives(257)).expect_err("257 expansions should fail");
+        assert!(error.to_string().contains("more than 256 patterns"));
+        // 256 * 3 = 768 with a trailing three-way group: rejected before
+        // materializing.
+        let error = prepare_pattern(&format!("{}{{x,y,z}}", groups(8)))
+            .expect_err("768 expansions should fail");
+        assert!(error.to_string().contains("more than 256 patterns"));
+    }
+
+    #[test]
+    fn path_patterns_should_reject_forms_git_reads_differently() {
+        const UNCLOSED: &str = "unclosed brace group; escape a literal `{` as `\\{`";
+        const UNMATCHED: &str = "unmatched `}`; escape a literal `}` as `\\}`";
+        const NESTED: &str = "nested brace groups are not supported";
+        const FEW: &str = "a brace group needs at least two alternatives; escape literal \
+                           braces as `\\{` and `\\}`";
+        const EMPTY: &str = "empty brace group alternatives are not supported";
+        const SLASH: &str = "`/` is not supported inside a brace group";
+        const GROUP_RUN: &str = "a run of two or more `*` is not supported inside a brace group";
+        const TOUCH: &str =
+            "a `*` at the edge of a brace group alternative must not touch a `*` outside the group";
+        const RECURSIVE: &str = "a run of `*` that Git reads as matching across directories \
+                                 must be exactly `**` as a whole path segment";
+        const BACKSLASH_RUN: &str = "a run of two or more `*` next to `\\` is not supported";
+        const ESCAPED_SLASH: &str = "a final `/` directly after `\\` is not supported";
+        const DOUBLE_SLASH: &str = "a pattern ending in `//` matches nothing; remove the extra `/`";
+        const SLASH_ONLY: &str = "a pattern made only of `/` matches nothing";
+        let rejected = [
+            ("{a,b", UNCLOSED),
+            ("x{a,b}{c", UNCLOSED),
+            (r"{a,b\}", UNCLOSED),
+            ("a}", UNMATCHED),
+            ("{a,b}}", UNMATCHED),
+            ("{a,{b,c}}", NESTED),
+            ("{}", FEW),
+            ("{a}", FEW),
+            (r"{a\,b}", FEW),
+            ("{a,}", EMPTY),
+            ("{,a}", EMPTY),
+            ("{a,,b}", EMPTY),
+            ("{,}", EMPTY),
+            ("{a/b,c}", SLASH),
+            (r"{a\/b,c}", SLASH),
+            ("{[/],c}", SLASH),
+            ("{**,a}", GROUP_RUN),
+            ("{a,b**c}", GROUP_RUN),
+            ("*{*,b}/x", TOUCH),
+            ("{a,b*}*", TOUCH),
+            ("{a,b*}{*,c}", TOUCH),
+            ("x/{a*,b}*", TOUCH),
+            ("***/b", RECURSIVE),
+            ("x/***/b", RECURSIVE),
+            ("/***/b", RECURSIVE),
+            ("a**/b", RECURSIVE),
+            ("x/a**/b", RECURSIVE),
+            ("x/a**", RECURSIVE),
+            ("x**/b", RECURSIVE),
+            ("x/***", RECURSIVE),
+            ("!x/***", RECURSIVE),
+            ("x/{a,b}**/c", RECURSIVE),
+            (r"**\/b", BACKSLASH_RUN),
+            (r"x/**\/b", BACKSLASH_RUN),
+            (r"x/**\q", BACKSLASH_RUN),
+            (r"\\**/q", BACKSLASH_RUN),
+            (r"a**\.log", BACKSLASH_RUN),
+            (r"**\ ", BACKSLASH_RUN),
+            (r"x7\/", ESCAPED_SLASH),
+            (r"!x7\/", ESCAPED_SLASH),
+            (r"x\\/", ESCAPED_SLASH),
+            (r"\/", ESCAPED_SLASH),
+            (r"x7\/  ", ESCAPED_SLASH),
+            ("**//", DOUBLE_SLASH),
+            ("/**//", DOUBLE_SLASH),
+            ("a//", DOUBLE_SLASH),
+            ("!a// ", DOUBLE_SLASH),
+            ("/", SLASH_ONLY),
+            ("//", SLASH_ONLY),
+            ("/ ", SLASH_ONLY),
+            ("!/", SLASH_ONLY),
+            ("!//  ", SLASH_ONLY),
+        ];
+        for (pattern, reason) in rejected {
+            let expected = format!("error parsing glob '{pattern}': {reason}");
+            for error in [
+                PathIgnoreRules::new(Path::new("shared"), &[String::from(pattern)])
+                    .expect_err(&format!("`{pattern}` should fail ignore rules")),
+                PathIncludeRules::new(Path::new("shared"), &[String::from(pattern)])
+                    .expect_err(&format!("`{pattern}` should fail include rules")),
+            ] {
+                assert_eq!(error.to_string(), expected, "`{pattern}`");
+            }
+        }
+    }
+
+    #[test]
+    fn path_patterns_should_accept_star_runs_git_reads_the_same_way() {
+        for pattern in [
+            "**/b",
+            "/**/b",
+            "x/**/b",
+            "x/**",
+            "x/**/",
+            r"a\/**/b",
+            r"\a**/b",
+            "**",
+            "***",
+            "a**",
+            "**.log",
+            "x/*.log",
+            "x/a**b",
+            "x/**c",
+            "x/a*/**",
+            r"x/\***",
+            "*{a,b}*",
+            "{a*,b}/x",
+            "x/{a,b}/**",
+        ] {
+            assert!(
+                prepare_pattern(pattern).is_ok(),
+                "`{pattern}` should be accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn path_patterns_should_match_accepted_star_runs_as_git_does() {
+        let rules = rules(&["x/**/b", "**.log", "/y/a**b"]);
+        assert!(rules.is_ignored(Path::new("x/b"), false));
+        assert!(rules.is_ignored(Path::new("x/a/c/b"), false));
+        assert!(rules.is_ignored(Path::new("nested/app.log"), false));
+        assert!(rules.is_ignored(Path::new("y/ab"), false));
+        assert!(rules.is_ignored(Path::new("y/aXb"), false));
+        assert!(!rules.is_ignored(Path::new("y/a/b"), false));
+    }
+
+    #[test]
+    fn path_rules_should_name_the_entry_in_compiler_errors() {
+        for (entry, reason) in [
+            ("{x[z-a],b}", "invalid range; 'z' > 'a'"),
+            ("x[z-a]  ", "invalid range; 'z' > 'a'"),
+        ] {
+            let error = PathIgnoreRules::new(Path::new("shared"), &[String::from(entry)])
+                .expect_err("compiler errors should fail");
+            assert_eq!(
+                error.to_string(),
+                format!("error parsing glob '{entry}': {reason}")
+            );
+        }
     }
 
     #[test]

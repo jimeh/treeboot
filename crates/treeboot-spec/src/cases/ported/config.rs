@@ -752,3 +752,40 @@ pub(crate) fn config_command_json_should_stay_parseable_with_include_warnings() 
     assert_json_object_keys(&json, &["config", "path", "worktree_id", "worktree_slug"]);
     assert_eq!(json["config"]["files"][0]["include"][0], "docs/**");
 }
+
+pub(crate) fn config_command_json_should_keep_brace_patterns_unexpanded() {
+    let repo = git_worktree();
+    std::fs::create_dir_all(repo.root_path().join("shared")).expect("source should be created");
+    write_file(&repo.root_path().join("shared/app.js"), "js\n");
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        r#"
+default_ignore = ["*.{log,tmp}"]
+copy = [{ source = "shared", ignore = ["{a,b}/"], include = ["*.{js,ts}"] }]
+"#,
+    );
+
+    let output = treeboot()
+        .args(["config", "--json"])
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success()
+        .stderr(predicate::str::is_empty())
+        .get_output()
+        .stdout
+        .clone();
+    let json = parse_json(output, "config");
+
+    assert_eq!(
+        json["config"]["default_ignore"],
+        serde_json::json!(["*.{log,tmp}"])
+    );
+    assert_eq!(
+        json["config"]["files"][0]["ignore"],
+        serde_json::json!(["*.{log,tmp}", "{a,b}/"])
+    );
+    assert_eq!(
+        json["config"]["files"][0]["include"],
+        serde_json::json!(["*.{js,ts}"])
+    );
+}

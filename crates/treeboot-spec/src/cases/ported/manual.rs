@@ -125,6 +125,34 @@ pub(crate) fn copy_should_reject_unknown_posix_class_ignore_before_side_effects(
     assert!(!repo.worktree_path().join("shared").exists());
 }
 
+pub(crate) fn copy_should_reject_unsupported_path_patterns_before_side_effects() {
+    let repo = git_worktree();
+    std::fs::create_dir_all(repo.root_path().join("shared"))
+        .expect("source directory should be created");
+    write_file(&repo.root_path().join(".env"), "TOKEN=1\n");
+    write_file(&repo.root_path().join("shared/config"), "copy\n");
+
+    // The error must name each entry, except `/`, which other output contains.
+    for (flag, pattern, distinguishing) in [
+        ("--ignore", "{a}", true),
+        ("--ignore", "a**/b", true),
+        ("--include", "x/a**", true),
+        ("--include", "/", false),
+    ] {
+        let assert = treeboot()
+            .args(["copy", ".env", "shared", flag, pattern])
+            .current_dir(repo.worktree_path())
+            .assert()
+            .code(1);
+        if distinguishing {
+            assert.stderr(predicate::str::contains(pattern));
+        }
+
+        assert!(!repo.worktree_path().join(".env").exists(), "`{pattern}`");
+        assert!(!repo.worktree_path().join("shared").exists(), "`{pattern}`");
+    }
+}
+
 pub(crate) fn copy_should_apply_config_default_ignore() {
     let repo = git_worktree();
     std::fs::create_dir_all(repo.root_path().join("shared"))
@@ -856,6 +884,48 @@ pub(crate) fn copy_should_apply_include_patterns() {
         !repo.worktree_path().join("shared/src").exists(),
         "non-included directory should not be created"
     );
+}
+
+pub(crate) fn copy_should_apply_brace_group_include() {
+    let repo = git_worktree();
+    std::fs::create_dir_all(repo.root_path().join("shared/src"))
+        .expect("source directory should be created");
+    write_file(&repo.root_path().join("shared/src/app.js"), "js\n");
+    write_file(&repo.root_path().join("shared/src/app.ts"), "ts\n");
+    write_file(&repo.root_path().join("shared/src/app.rs"), "rs\n");
+
+    treeboot()
+        .args(["copy", "shared", "--include", "*.{js,ts}"])
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success();
+
+    let target = repo.worktree_path().join("shared/src");
+    assert!(target.join("app.js").is_file());
+    assert!(target.join("app.ts").is_file());
+    assert!(!target.join("app.rs").exists());
+}
+
+pub(crate) fn copy_include_should_trim_trailing_spaces_before_pruning() {
+    let repo = git_worktree();
+    std::fs::create_dir_all(repo.root_path().join("shared/x/a7"))
+        .expect("source directory should be created");
+    write_file(&repo.root_path().join("shared/x/a7/file"), "nested\n");
+    write_file(&repo.root_path().join("shared/x/other"), "other\n");
+
+    // Without its trailing space, `a7/` matches an `a7` directory at any depth.
+    treeboot()
+        .args(["copy", "shared", "--include", "a7/ "])
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success();
+
+    assert_eq!(
+        std::fs::read_to_string(repo.worktree_path().join("shared/x/a7/file"))
+            .expect("included directory contents should be copied"),
+        "nested\n"
+    );
+    assert!(!repo.worktree_path().join("shared/x/other").exists());
 }
 
 pub(crate) fn copy_should_combine_repeated_include_flags_with_ignore() {

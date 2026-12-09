@@ -1,4 +1,4 @@
-# treeboot Specification v2.7.0
+# treeboot Specification v2.8.0
 
 A portable worktree lifecycle helper that lets every coding agent, editor, and
 orchestration tool run the same repo-local bootstrap and teardown commands.
@@ -569,8 +569,8 @@ a CLI usage error and exits with code `2`.
 | `-t`, `--target <path>`                                    | copy/symlink/sync                                                  | Overrides the target. With multiple sources, acts as the target path prefix for each source.                                                                                                                                                                                |
 | `--required`                                               | copy/symlink/sync                                                  | Fails when any requested source does not exist.                                                                                                                                                                                                                             |
 | `--symlinks <preserve>`                                    | copy/sync                                                          | Selects how source symlinks are handled. The initial supported value is `preserve`.                                                                                                                                                                                         |
-| `--include <pattern>`                                      | copy/sync                                                          | Repeats to narrow directory operations to source paths matching operation-local include patterns. Patterns use gitignore-style syntax without `!` negation and are not read from `.gitignore` files. Conflicts with `--delete` / `-D`.                                      |
-| `--ignore <pattern>`                                       | copy/sync                                                          | Repeats to skip source paths matching operation-local ignore patterns. Patterns use gitignore-style syntax and are not read from `.gitignore` files.                                                                                                                        |
+| `--include <pattern>`                                      | copy/sync                                                          | Repeats to narrow directory operations to source paths matching operation-local include patterns. Patterns follow [Path include rules](#path-include-rules) and are not read from `.gitignore` files. Conflicts with `--delete` / `-D`.                                     |
+| `--ignore <pattern>`                                       | copy/sync                                                          | Repeats to skip source paths matching operation-local ignore patterns. Patterns follow [Path ignore rules](#path-ignore-rules) and are not read from `.gitignore` files.                                                                                                    |
 | `--ignore-metadata <permissions\|owner\|group\|ownership>` | copy/sync                                                          | Repeats to opt out of metadata comparison and preservation. `ownership` means owner and group.                                                                                                                                                                              |
 | `--compare <metadata\|checksum>`                           | sync                                                               | Selects sync comparison behavior.                                                                                                                                                                                                                                           |
 | `-D`, `--delete` / `--no-delete`                           | sync                                                               | Controls whether sync deletes target-only files. Defaults to `--no-delete`.                                                                                                                                                                                                 |
@@ -1917,11 +1917,17 @@ every `copy` and `sync` operation's effective ignore list. `ignore` is an
 ordered list of operation-local path patterns appended after `default_ignore`.
 Patterns use gitignore-style syntax, including `*`, `?`, `**`, bracket
 expressions, trailing slash directory matches, comments, escaped metacharacters,
-and `!` negation. Later matching patterns override earlier matching patterns. A
-path matched by a non-negated pattern is ignored. A path matched by a later
-negated pattern is re-included. Because operation-local `ignore` patterns come
-after `default_ignore`, an operation-local `!` pattern can re-include a path
-ignored by the top-level defaults.
+and `!` negation, plus brace groups, a treeboot extension described under
+[Brace groups](#brace-groups). Apart from brace groups, an accepted pattern
+matches a path exactly when Git 2.43 matches that path with the same pattern as
+a `.gitignore` line; pattern forms that glob implementations commonly read
+differently from Git are validation errors. This compatibility reference does
+not change the Git version treeboot requires to run. Later matching patterns
+override earlier matching patterns. A path matched by a non-negated pattern is
+ignored. A path matched by a later negated pattern is re-included. Because
+operation-local `ignore` patterns come after `default_ignore`, an
+operation-local `!` pattern can re-include a path ignored by the top-level
+defaults.
 
 Unescaped trailing spaces are removed from a pattern, as in Git, while a
 trailing tab or any other trailing whitespace character stays part of the
@@ -1933,6 +1939,14 @@ trailing carriage return, written `"guard\r"` in TOML, also stays part of the
 pattern, although Git strips one from the end of a `.gitignore` line. A pattern
 that is only `!` has nothing after the negation marker and matches nothing, so
 `["*", "!"]` still ignores every path.
+
+After removing trailing spaces and a leading `!`, a pattern that contains a `/`
+other than a final directory-only `/` matches paths relative to the operation
+source from their start: `x/a` matches `x/a` but not `deep/x/a`, and `/a`
+matches `a` but not `deep/a`. Every such `/` counts, including an escaped `\/`
+and a `/` inside a bracket expression: `x\/a` matches `x/a` but not `deep/x/a`,
+and `[a/]b` matches `ab` but not `deep/ab`. A pattern without such a `/`, as in
+`*.log` or `cache/`, matches a name at any depth.
 
 Matching is case-sensitive on every platform, whatever Git's `core.ignoreCase`
 setting says: `*.log` does not match `APP.LOG`. Matching compares the bytes of
@@ -2034,13 +2048,51 @@ as is `\[[:bogus:]]`, whose escaped `[` does not open a bracket expression.
 `[[:DIGIT:]]`, `[^[:space:]]`, `[é-ê]`, `[\[:digit:]]`, `[a-c-e]`,
 `[[:digit:]-z]`, `[A-[-x]`, and the unclosed `[[:bogus:]` are validation errors.
 
+Git reads a run of two or more unescaped `*` outside a bracket expression as
+matching across directories only in a pattern that contains a `/` other than its
+final character, after removing trailing spaces and a leading `!`. In such a
+pattern, Git reads a run that way when both of these hold:
+
+- The run starts the pattern, after any leading `/`; directly follows a `/`; or
+  is the first `*`, `?`, `[`, or `\` character in the pattern.
+- The run ends the pattern, before any final `/`, or directly precedes a `/` or
+  a `\/`.
+
+Git reads every other run like a single `*`. A run that Git reads as matching
+across directories is a validation error unless it is exactly `**`, starts the
+pattern or directly follows a `/`, and ends the pattern or directly precedes an
+unescaped `/`. So `**/b`, `/**/b`, `x/**/b`, `x/**`, `x/**/`, and `a\/**/b` are
+valid. So are `x/a**b`, which Git reads like `x/a*b`, and the `/`-free `**.log`
+and `***`, which Git reads like `*.log` and `*`. `***/b` and `x/***/b`, whose
+runs are longer than `**`, `a**/b`, which Git also matches against `ab`, and
+`x/a**` are validation errors.
+
+The following pattern forms are also validation errors:
+
+- A run of two or more unescaped `*` outside a bracket expression that directly
+  follows or directly precedes a `\` character, in any pattern, as in `x/**\q`,
+  `\\**/q`, `a**\.log`, or `**\/b`. Some glob implementations read that `\` as a
+  path separator on Windows.
+- A final `/` directly after a `\` character, after removing trailing spaces, as
+  in `x7\/`, `!x7\/`, or `x\\/`. Git removes a final `/` before it reads
+  escapes. After an odd number of `\`, as in `x7\/`, the last `\` escapes
+  nothing and Git matches nothing. After an even number, as in `x\\/`, Git
+  matches a directory named `x\`. Some glob implementations instead drop the `\`
+  before the `/` as an escape.
+- A pattern that ends in `//` after removing trailing spaces, as in `a//` or
+  `**//`. Git matches nothing with such a pattern.
+- A pattern made only of `/` characters after removing trailing spaces and one
+  leading `!`, as in `/`, `//`, `/` followed by a space, or `!/`. Git matches
+  nothing with such a pattern.
+
 A pattern that cannot be parsed as a glob, or that uses a rejected construct, is
 a file operation validation error, reported before any side effects. Unlike Git,
 treeboot does not silently skip malformed patterns.
 
 Normalized file operations expose the effective merged ignore list in their
 `ignore` field. Normalized config output also preserves `default_ignore` as a
-top-level policy field.
+top-level policy field. Both show each entry as written, with brace groups
+unexpanded.
 
 treeboot never loads `.gitignore`, `.ignore`, `.rgignore`, `.git/info/exclude`,
 or global Git ignore files for file operations. Ignore rules come only from
@@ -2074,6 +2126,54 @@ paths by evaluating the same operation-relative path under the sync target.
 Ignored target-only files and directories are preserved. Re-included target-only
 paths remain eligible for deletion.
 
+#### Brace groups
+
+Brace groups are a treeboot extension. Git reads `{`, `}`, and `,` as literal
+characters, so a pattern with a brace group means something else in a
+`.gitignore` file.
+
+An unescaped `{` outside a bracket expression opens a brace group, which ends at
+the next unescaped `}` outside a bracket expression. Inside a group, each
+unescaped `,` outside a bracket expression separates two alternatives. The
+left-to-right scan above finds bracket expressions first, so `{`, `}`, and `,`
+inside a bracket expression are members: `x[{,]` is a bracket expression and no
+group. `\{`, `\}`, and `\,` are literal characters, so `\{a,b\}` matches only
+the name `{a,b}`, as in Git, and `{a\,b,c}` has the alternatives `a,b` and `c`.
+
+An entry with brace groups stands for the patterns formed by replacing each
+group with each of its alternatives, in every combination, at the entry's place
+in its list. `*.{log,tmp}` is equivalent to `*.log` and `*.tmp`, and
+`{a,b}{c,d}` is equivalent to `ac`, `ad`, `bc`, and `bd`. The `#` comment check,
+the `!` negation marker, trailing-space removal, a leading `/` anchor, and a
+final directory-only `/` belong to the entry and are decided before expansion,
+so `!/{a,b}/` is equivalent to `!/a/` and `!/b/`, and an entry that starts with
+`#` is a comment whatever it contains. Text that an alternative supplies is
+literal: a leading `!` or `#` from an alternative neither negates nor comments,
+and trailing spaces from an alternative stay part of the pattern. For example,
+`{!a,b}` matches the names `!a` and `b`, and `{a,b }` matches `a` and `b`
+followed by a space.
+
+Each of the following brace forms is a validation error:
+
+- An unclosed `{`, as in `{a,b`, or an unescaped `}` outside a bracket
+  expression that closes no group, as in `a}`.
+- A `{` inside a group, as in `{a,{b,c}}`.
+- A group with fewer than two alternatives, as in `{}` or `{a}`, or with an
+  empty alternative, as in `{a,}`, `{,a}`, or `{a,,b}`.
+- A `/` anywhere inside a group, escaped or not and including inside a bracket
+  expression, as in `{a/b,c}`.
+- A run of two or more unescaped `*` inside a group, as in `{**,a}`.
+- An unescaped `*` at the start or end of an alternative that directly touches
+  an unescaped `*` outside the group, including one at the edge of an adjacent
+  group's alternative, as in `*{*,b}/x`, `{a,b*}*`, or `{a,b*}{*,c}`. Expansion
+  would join them into a longer run of `*` than the entry contains.
+- An entry that expands to more than 256 patterns, as in nine `{a,b}` groups in
+  a row. Exactly 256 expansions are valid.
+
+Every other rule in this section applies to each expansion, and an entry is a
+validation error when any of its expansions is. Errors identify the entry as
+written, not an expansion.
+
 ### Path include rules
 
 `include` is an ordered list of operation-local path patterns that narrows a
@@ -2089,15 +2189,17 @@ Ignore rules then remove paths from that selection. A negated `!` ignore pattern
 only unwinds earlier ignore patterns; it cannot re-include a path that does not
 match the include rules.
 
-Include patterns use the same gitignore-style syntax as ignore patterns, except
-that every include entry must be an effective positive pattern. Patterns
-beginning with `!`, blank or whitespace-only patterns, and `#` comment lines are
-validation errors in include lists; exclusion belongs to `ignore`. The `\!` and
-`\#` escapes remain valid and match literal leading `!` or `#` characters in
-file names. As with ignore patterns, an include pattern that cannot be parsed as
-a glob, or that uses a rejected pattern construct, is a file operation
-validation error. Because inert entries are rejected, a non-empty include list
-always filters.
+Include patterns use the same gitignore-style syntax as ignore patterns,
+including brace groups and every validation error described under
+[Path ignore rules](#path-ignore-rules), except that every include entry must be
+an effective positive pattern. Patterns beginning with `!`, blank or
+whitespace-only patterns, and `#` comment lines are validation errors in include
+lists; exclusion belongs to `ignore`. The `\!` and `\#` escapes remain valid and
+match literal leading `!` or `#` characters in file names. As with ignore
+patterns, an include pattern that cannot be parsed as a glob, or that uses a
+rejected pattern construct, is a file operation validation error. Because inert
+entries, including entries made only of `/`, are rejected, a non-empty include
+list always filters.
 
 A directory that matches an include pattern includes its whole subtree, subject
 to ignore rules. A directory that matches no include pattern is still traversed
@@ -2149,7 +2251,7 @@ outside include scope may or may not produce an error. Pruning must not
 otherwise change observable results.
 
 Normalized file operations expose the operation-local include list in their
-`include` field.
+`include` field, with each entry as written.
 
 ### Symlinks inside copy and sync
 

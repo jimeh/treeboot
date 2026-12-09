@@ -179,19 +179,52 @@ pub(crate) fn check_should_fail_for_unsupported_path_patterns() {
     std::fs::create_dir_all(repo.root_path().join("shared"))
         .expect("source directory should be created");
     let config = repo.worktree_path().join(".treeboot.toml");
-    // Each row is a TOML string and text that the error must contain.
+    // Each row is a TOML string and text that the error must contain, or
+    // `None` when the entry is not a distinguishing substring of the output.
     let patterns = [
-        ("'x[[:bogus:]]'", "x[[:bogus:]]"),
-        (r"'x[\[:digit:]]'", r"x[\[:digit:]]"),
-        ("'x[[:digit:]-z]'", "x[[:digit:]-z]"),
-        ("'x[a-c-e]'", "x[a-c-e]"),
-        ("'x[abc'", "x[abc"),
-        ("'x[^[:space:]]'", "x[^[:space:]]"),
-        ("'x?[é-é]'", "x?[é-é]"),
-        ("'x[z-a]'", "x[z-a]"),
-        (r"'x\'", r"x\"),
+        ("'x[[:bogus:]]'", Some("x[[:bogus:]]")),
+        (r"'x[\[:digit:]]'", Some(r"x[\[:digit:]]")),
+        ("'x[[:digit:]-z]'", Some("x[[:digit:]-z]")),
+        ("'x[a-c-e]'", Some("x[a-c-e]")),
+        ("'x[abc'", Some("x[abc")),
+        ("'x[^[:space:]]'", Some("x[^[:space:]]")),
+        ("'x?[é-é]'", Some("x?[é-é]")),
+        ("'x[z-a]'", Some("x[z-a]")),
+        (r"'x\'", Some(r"x\")),
         // The marker identifies the pattern however the error shows the NUL.
-        (r#""nul-marker\u0000x""#, "nul-marker"),
+        (r#""nul-marker\u0000x""#, Some("nul-marker")),
+        // Brace groups that are not a flat list of two or more non-empty
+        // alternatives without `/` or `**`.
+        ("'{a,b'", Some("{a,b")),
+        ("'a}'", Some("a}")),
+        ("'{}'", Some("{}")),
+        ("'{a}'", Some("{a}")),
+        ("'{a,}'", Some("{a,}")),
+        ("'{,a}'", Some("{,a}")),
+        ("'{a,{b,c}}'", Some("{a,{b,c}}")),
+        ("'{a/b,c}'", Some("{a/b,c}")),
+        ("'{[/],c}'", Some("{[/],c}")),
+        ("'{**,a}'", Some("{**,a}")),
+        ("'*{*,b}/x'", Some("*{*,b}/x")),
+        (
+            "'{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}'",
+            Some("{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}"),
+        ),
+        // Runs of `*` that Git reads as matching across directories in a
+        // form the pattern compiler reads differently.
+        ("'***/b'", Some("***/b")),
+        ("'a**/b'", Some("a**/b")),
+        ("'x/a**'", Some("x/a**")),
+        ("'x/{a,b}**/c'", Some("x/{a,b}**/c")),
+        // Runs of `*` next to `\`.
+        (r"'x/**\q'", Some(r"x/**\q")),
+        (r"'**\/b'", Some(r"**\/b")),
+        // A final `/` after `\`, a `//` ending, and entries made only of `/`.
+        (r"'x7\/'", Some(r"x7\/")),
+        (r"'x\\/'", Some(r"x\\/")),
+        ("'**//'", Some("**//")),
+        ("'/'", None),
+        ("'//'", None),
     ];
 
     for (value, shown) in patterns {
@@ -202,14 +235,42 @@ pub(crate) fn check_should_fail_for_unsupported_path_patterns() {
         ] {
             write_file(&config, &contents);
 
-            treeboot()
+            let assert = treeboot()
                 .arg("check")
                 .current_dir(repo.worktree_path())
                 .assert()
-                .code(1)
-                .stderr(predicate::str::contains(shown));
+                .code(1);
+            if let Some(shown) = shown {
+                assert.stderr(predicate::str::contains(shown));
+            }
         }
     }
+}
+
+pub(crate) fn check_should_accept_git_compatible_path_patterns() {
+    let repo = git_worktree();
+    std::fs::create_dir_all(repo.root_path().join("shared/x/b"))
+        .expect("source directory should be created");
+    write_file(&repo.root_path().join("shared/x/b/app.ts"), "ts\n");
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        r#"
+default_ignore = ["**/b", "x/**/b", 'a\/**/b', "x/**", "**.log", "x/a**b", "*.{log,tmp}"]
+copy = [
+  { source = "shared", ignore = ["!keep/", '\{a,b\}', "/{a,b}/", "{!a,#b}"] },
+  { source = "shared", target = "other", include = ["x/**/*.{js,ts}", "{x,y}/b/"] },
+]
+"#,
+    );
+
+    treeboot()
+        .arg("check")
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("treeboot: check ok"))
+        .stdout(predicate::str::contains("warning").not())
+        .stderr(predicate::str::is_empty());
 }
 
 pub(crate) fn check_should_succeed_for_missing_config_unless_strict() {
