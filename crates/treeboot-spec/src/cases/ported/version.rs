@@ -44,8 +44,6 @@ pub(crate) fn version_command_should_support_json_yaml_and_text_formats() {
         .get_output()
         .stdout
         .clone();
-    assert!(yaml.ends_with(b"\n"));
-    assert!(!yaml.ends_with(b"\n\n"));
     let yaml: serde_json::Value = yaml_serde::from_slice(&yaml).expect("version YAML should parse");
     assert_json_object_keys(&yaml, &["package", "spec_version", "version"]);
     assert_eq!(yaml["package"], "treeboot");

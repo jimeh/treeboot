@@ -92,7 +92,23 @@ pub(crate) fn doctor_should_report_diagnostics_as_text_json_and_yaml() {
         .stdout
         .clone();
     let yaml: serde_json::Value = yaml_serde::from_slice(&yaml).expect("doctor YAML should parse");
-    assert_eq!(yaml, json);
+    assert_doctor_report_shape(&yaml);
+    // Diagnostic messages are free-form, so compare only the values the spec
+    // fixes across the two invocations.
+    assert_eq!(yaml["context"], json["context"]);
+    assert_eq!(yaml["fatal"], json["fatal"]);
+    assert_eq!(diagnostic_statuses(&yaml), diagnostic_statuses(&json));
+}
+
+fn diagnostic_statuses(
+    report: &serde_json::Value,
+) -> Vec<(&serde_json::Value, &serde_json::Value)> {
+    report["diagnostics"]
+        .as_array()
+        .expect("diagnostics should be an array")
+        .iter()
+        .map(|diagnostic| (&diagnostic["name"], &diagnostic["status"]))
+        .collect()
 }
 
 pub(crate) fn doctor_strict_should_treat_missing_config_as_fatal() {
