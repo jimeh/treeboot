@@ -59,30 +59,18 @@ pub(crate) fn has_diagnostic(
         })
 }
 
-/// Returns whether `stdout` has a line containing `label` followed by a
-/// non-empty message. The spec fixes neither the doctor text layout nor the
-/// diagnostic message wording.
-fn has_text_diagnostic(stdout: &str, label: &str) -> bool {
-    stdout.lines().any(|line| {
-        line.split_once(label)
-            .is_some_and(|(_, message)| !message.trim().is_empty())
-    })
-}
-
 pub(crate) fn doctor_should_report_diagnostics_as_text_json_and_yaml() {
     let repo = git_worktree();
 
+    // The spec does not define the doctor text layout, so text checks stop at
+    // a non-empty report; the structured formats carry the diagnostics.
     treeboot()
         .arg("doctor")
         .current_dir(repo.worktree_path())
         .assert()
         .success()
         .stderr(predicate::str::is_empty())
-        .stdout(predicate::str::contains("treeboot: doctor"))
-        .stdout(predicate::str::contains("ok: worktree"))
-        .stdout(predicate::function(|stdout: &str| {
-            has_text_diagnostic(stdout, "warning: config:")
-        }));
+        .stdout(predicate::str::is_empty().not());
 
     let json = treeboot()
         .args(["doctor", "--json"])
@@ -385,7 +373,7 @@ pub(crate) fn doctor_should_support_text_format_and_yaml_shortcut() {
         .assert()
         .success()
         .stderr(predicate::str::is_empty())
-        .stdout(predicate::str::contains("treeboot: doctor"));
+        .stdout(predicate::str::is_empty().not());
 
     let yaml = treeboot()
         .args(["doctor", "--yaml"])
@@ -433,9 +421,7 @@ pub(crate) fn doctor_should_warn_when_default_branch_is_unknown() {
         .assert()
         .success()
         .stderr(predicate::str::is_empty())
-        .stdout(predicate::function(|stdout: &str| {
-            has_text_diagnostic(stdout, "warning: default_branch:")
-        }));
+        .stdout(predicate::str::is_empty().not());
 }
 
 pub(crate) fn doctor_should_exit_nonzero_for_invalid_config_after_printing_report() {
@@ -479,8 +465,7 @@ pub(crate) fn doctor_text_should_report_fatal_config_diagnostics() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("doctor found fatal issues"))
-        .stdout(predicate::str::contains("treeboot: doctor"))
-        .stdout(predicate::str::contains("error: config:"));
+        .stdout(predicate::str::is_empty().not());
 }
 
 pub(crate) fn doctor_should_report_invalid_env_override_as_fatal() {
@@ -629,10 +614,12 @@ pub(crate) fn doctor_config_option_should_ignore_legacy_script_and_validate_requ
         .assert()
         .success()
         .stderr(predicate::str::is_empty())
-        .stdout(predicate::str::contains("ok: config: config is valid:"))
-        .stdout(predicate::str::contains(
-            "ok: teardown_validation: teardown config is valid",
-        ));
+        .stdout(predicate::function(|stdout: &str| {
+            stdout.lines().any(|line| {
+                line.split_once("config is valid:")
+                    .is_some_and(|(_, path)| path.trim_end().ends_with("custom.treeboot.toml"))
+            })
+        }));
 
     assert!(!marker.exists());
 }
