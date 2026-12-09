@@ -752,13 +752,16 @@ pub(crate) fn check_should_warn_on_zero_match_include_and_stay_ok() {
         .clone();
 
     let warning_index = assert_single_warning_line(&stdout, "check stdout");
-    let check_ok_index = String::from_utf8_lossy(&stdout)
-        .lines()
-        .position(|line| line == "treeboot: check ok")
-        .expect("check stdout should contain the check ok line");
+    let stdout = String::from_utf8_lossy(&stdout);
+    let lines = stdout.lines().collect::<Vec<_>>();
+    assert_eq!(
+        lines.last(),
+        Some(&"treeboot: check ok"),
+        "check ok should be the final line:\n{stdout}"
+    );
     assert!(
-        warning_index < check_ok_index,
-        "the warning should precede the check ok line"
+        warning_index < lines.len() - 1,
+        "the warning should precede the check ok line:\n{stdout}"
     );
 }
 

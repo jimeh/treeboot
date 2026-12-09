@@ -628,7 +628,7 @@ pub(crate) fn config_command_should_warn_when_teardown_validation_would_fail() {
     let repo = git_worktree();
     write_file(
         &repo.worktree_path().join(".treeboot.toml"),
-        r#"teardown_commands = [{ run = "echo teardown", cwd = ".." }]"#,
+        r#"teardown_commands = [{ run = "echo done", cwd = ".." }]"#,
     );
 
     let stderr = treeboot()
