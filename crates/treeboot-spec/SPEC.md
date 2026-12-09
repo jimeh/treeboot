@@ -1,4 +1,4 @@
-# treeboot Specification v2.8.0
+# treeboot Specification v2.9.0
 
 A portable worktree lifecycle helper that lets every coding agent, editor, and
 orchestration tool run the same repo-local bootstrap and teardown commands.
@@ -1542,14 +1542,14 @@ where an equivalent flag exists. The normalized config still carries these
 values during teardown, but command-only teardown does not resolve or apply
 them.
 
-| Option                                       | Environment                                           | Meaning                                                                                                                                                 |
-| -------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `strict`                                     | `TREEBOOT_STRICT`                                     | Defaults to `false`. Enables stricter declarative validation and conflict handling. CLI or environment strictness also applies before config discovery. |
-| `dangerously_allow_sources_outside_root`     | `TREEBOOT_DANGEROUSLY_ALLOW_SOURCES_OUTSIDE_ROOT`     | Defaults to `false`. Allows declarative file operation sources outside `TREEBOOT_ROOT_PATH`.                                                            |
-| `dangerously_allow_targets_outside_worktree` | `TREEBOOT_DANGEROUSLY_ALLOW_TARGETS_OUTSIDE_WORKTREE` | Defaults to `false`. Allows declarative file operation targets outside `TREEBOOT_WORKTREE_PATH`.                                                        |
-| `default_ignore`                             | none                                                  | Defaults to `[]`. Ordered path ignore patterns prepended to every `copy` and `sync` operation's effective ignore list.                                  |
-| `worktree_id`                                | none                                                  | Defaults to `{ length = 6 }`. Controls the compact path-digest prefix used as the worktree ID.                                                          |
-| `worktree_slug`                              | none                                                  | Defaults to `{ max_length = 48, separator = "-" }`. Controls readable worktree slug presentation.                                                       |
+| Option                                       | Environment                                           | Meaning                                                                                                                                                                                                                      |
+| -------------------------------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `strict`                                     | `TREEBOOT_STRICT`                                     | Defaults to `false`. Enables stricter declarative validation and conflict handling. CLI or environment strictness also applies before config discovery.                                                                      |
+| `dangerously_allow_sources_outside_root`     | `TREEBOOT_DANGEROUSLY_ALLOW_SOURCES_OUTSIDE_ROOT`     | Defaults to `false`. Allows declarative file operation sources outside `TREEBOOT_ROOT_PATH`.                                                                                                                                 |
+| `dangerously_allow_targets_outside_worktree` | `TREEBOOT_DANGEROUSLY_ALLOW_TARGETS_OUTSIDE_WORKTREE` | Defaults to `false`. Allows declarative file operation targets outside `TREEBOOT_WORKTREE_PATH`.                                                                                                                             |
+| `default_ignore`                             | none                                                  | Defaults to `[]`. Ordered path ignore patterns prepended to every `copy` and `sync` operation's effective ignore list. Bootstrap validation checks every entry, even when the config declares no `copy` or `sync` operation. |
+| `worktree_id`                                | none                                                  | Defaults to `{ length = 6 }`. Controls the compact path-digest prefix used as the worktree ID.                                                                                                                               |
+| `worktree_slug`                              | none                                                  | Defaults to `{ max_length = 48, separator = "-" }`. Controls readable worktree slug presentation.                                                                                                                            |
 
 ### File objects
 
@@ -1685,9 +1685,12 @@ independent:
 
 - `treeboot run` validates and builds only the bootstrap plan.
 - `treeboot teardown` validates and builds only the teardown plan.
-- a missing required bootstrap source, strict sync conflict, bootstrap command
-  cwd escape, or bootstrap owned-environment override does not block valid
-  teardown planning
+- bootstrap validation checks every top-level `default_ignore` entry as
+  described under [Path ignore rules](#path-ignore-rules), whether or not the
+  config declares a `copy` or `sync` operation; teardown validation does not
+- a missing required bootstrap source, strict sync conflict, invalid
+  `default_ignore` entry, bootstrap command cwd escape, or bootstrap
+  owned-environment override does not block valid teardown planning
 - an invalid teardown cwd or owned-environment override does not block bootstrap
   planning
 - `treeboot check`, `treeboot doctor`, and `treeboot config` independently
@@ -1851,9 +1854,14 @@ Manual normalization happens under the same resolved runtime policy as
 declarative file operations: defaults, then config top-level policy when a
 config is present, then environment overrides, then CLI strictness. For manual
 `copy` and `sync`, effective ignore rules are the loaded config's
-`default_ignore` patterns followed by repeated `--ignore` flags. Effective
-include rules are the repeated `--include` flags alone; no config default is
-merged.
+`default_ignore` patterns followed by repeated `--ignore` flags. Manual `copy`
+and `sync` validate the loaded config's `default_ignore` entries as described
+under [Path ignore rules](#path-ignore-rules) before any side effects; an
+invalid entry is an invalid config error. Manual `symlink` does not compile or
+validate `default_ignore` patterns, although the loaded config is still parsed
+and normalized as a whole, so a malformed `default_ignore` value such as a
+non-array still fails it. Effective include rules are the repeated `--include`
+flags alone; no config default is merged.
 
 If `--target` is omitted, each target defaults to its source value. If one
 source is passed, `--target` is that operation's target. If more than one source
@@ -2089,6 +2097,26 @@ A pattern that cannot be parsed as a glob, or that uses a rejected construct, is
 a file operation validation error, reported before any side effects. Unlike Git,
 treeboot does not silently skip malformed patterns.
 
+Bootstrap validation checks `default_ignore` as a list of its own, whether or
+not the config declares a `copy` or `sync` operation, so an invalid entry fails
+`run`, `plan`, and `check`, is a bootstrap diagnostic in `doctor`, and is a
+bootstrap-labelled warning in `config`. Teardown validation does not check
+`default_ignore`.
+
+A pattern error identifies the failing entry as written and the list it came
+from: `default_ignore`, the operation's `ignore` or `include` field, or the
+manual `--ignore` or `--include` flags. When several entries of one list are
+invalid, the error names the first of them in list order, except that `!`,
+blank, and `#` include entries take precedence as described under
+[Path include rules](#path-include-rules). Because `default_ignore` is checked
+on its own first, an error in an operation's effective ignore list names an
+operation-local entry. An implementation may fail to compile a list even though
+each entry is otherwise valid, for example when one entry, or the combined
+patterns of several entries, exceed a size limit of its glob compiler. Such a
+limit is implementation-defined. The error then names the entry whose addition
+makes the list fail to compile, and its list, and is reported before any side
+effects like any other pattern error.
+
 Normalized file operations expose the effective merged ignore list in their
 `ignore` field. Normalized config output also preserves `default_ignore` as a
 top-level policy field. Both show each entry as written, with brace groups
@@ -2200,6 +2228,12 @@ patterns, an include pattern that cannot be parsed as a glob, or that uses a
 rejected pattern construct, is a file operation validation error. Because inert
 entries, including entries made only of `/`, are rejected, a non-empty include
 list always filters.
+
+The `!`, blank, and `#` checks run over a whole include list before any of its
+entries is checked against the other pattern rules, so an error names the first
+such entry even when an earlier entry is invalid in another way. In a
+declarative config file, such an entry fails config loading, like other
+declaration-shape errors, rather than bootstrap validation.
 
 A directory that matches an include pattern includes its whole subtree, subject
 to ignore rules. A directory that matches no include pattern is still traversed

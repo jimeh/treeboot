@@ -9,10 +9,13 @@ use crate::file_system::{
     raw_source_path, relative_path,
 };
 use crate::path_filter::{
-    PathIgnoreRules, PathIncludeRules, invalid_include_pattern, subtree_contains_included,
+    PathIgnoreRules, PathIncludeRules, PatternListError, invalid_include_pattern,
+    subtree_contains_included,
 };
+use crate::validation::{OperationPatternList, include_issue_message};
 use crate::{
-    ActionPlan, Error, FileOperationKind, PlannedFileOperation, PlannedFileStatus, Result,
+    ActionPlan, Error, FileOperationKind, PlanOrigin, PlannedFileOperation, PlannedFileStatus,
+    Result,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -133,8 +136,8 @@ fn plan_tree(
 ) -> Result<()> {
     let source_path = raw_source_path(plan, operation);
     let metadata = metadata(&source_path, operation.operation())?;
-    let ignore_rules = operation_ignore_rules(operation, &source_path)?;
-    let include_rules = operation_include_rules(operation, &source_path)?;
+    let ignore_rules = operation_ignore_rules(plan, operation, &source_path)?;
+    let include_rules = operation_include_rules(plan, operation, &source_path)?;
     let filter = TreeFilterContext {
         source_root_path: &source_path,
         ignore: ignore_rules.as_ref(),
@@ -160,6 +163,7 @@ fn plan_tree(
 }
 
 fn operation_ignore_rules(
+    plan: &ActionPlan,
     operation: &PlannedFileOperation,
     source_path: &Path,
 ) -> Result<Option<PathIgnoreRules>> {
@@ -169,13 +173,11 @@ fn operation_ignore_rules(
 
     PathIgnoreRules::new(source_path, operation.ignore())
         .map(Some)
-        .map_err(|source| Error::FileOperationInvalid {
-            operation: operation.operation().as_str(),
-            message: format!("invalid ignore pattern: {source}"),
-        })
+        .map_err(|error| pattern_list_error(plan, operation, OperationPatternList::Ignore, &error))
 }
 
 fn operation_include_rules(
+    plan: &ActionPlan,
     operation: &PlannedFileOperation,
     source_path: &Path,
 ) -> Result<Option<PathIncludeRules>> {
@@ -187,17 +189,35 @@ fn operation_include_rules(
         if let Some(issue) = invalid_include_pattern(pattern) {
             return Err(Error::FileOperationInvalid {
                 operation: operation.operation().as_str(),
-                message: issue.message(pattern),
+                message: include_issue_message(issue, pattern, is_manual_plan(plan)),
             });
         }
     }
 
     PathIncludeRules::new(source_path, operation.include())
         .map(Some)
-        .map_err(|source| Error::FileOperationInvalid {
-            operation: operation.operation().as_str(),
-            message: format!("invalid include pattern: {source}"),
-        })
+        .map_err(|error| pattern_list_error(plan, operation, OperationPatternList::Include, &error))
+}
+
+fn pattern_list_error(
+    plan: &ActionPlan,
+    operation: &PlannedFileOperation,
+    list: OperationPatternList,
+    error: &PatternListError,
+) -> Error {
+    Error::FileOperationInvalid {
+        operation: operation.operation().as_str(),
+        message: format!(
+            "invalid {} pattern `{}`: {}",
+            list.label(is_manual_plan(plan)),
+            error.entry(),
+            error.kind()
+        ),
+    }
+}
+
+const fn is_manual_plan(plan: &ActionPlan) -> bool {
+    matches!(plan.origin(), PlanOrigin::Manual { .. })
 }
 
 fn plan_tree_entry(

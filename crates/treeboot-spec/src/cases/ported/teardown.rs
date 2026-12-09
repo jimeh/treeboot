@@ -269,6 +269,28 @@ pub(crate) fn bootstrap_semantic_failure_should_not_block_teardown() {
 }
 
 #[cfg(unix)]
+pub(crate) fn invalid_default_ignore_should_not_block_teardown() {
+    let repo = git_worktree();
+    let marker = repo.worktree_path().join("cleanup-marker");
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        &format!(
+            "default_ignore = ['***/b']\n\
+             teardown_commands = [\"touch {}\"]\n",
+            toml_string_path(&marker)
+        ),
+    );
+
+    treeboot()
+        .args(["teardown", "--yes"])
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success();
+
+    assert!(marker.exists());
+}
+
+#[cfg(unix)]
 pub(crate) fn bootstrap_command_cwd_escape_should_not_block_teardown() {
     let repo = git_worktree();
     let marker = repo.worktree_path().join("cleanup-after-cwd-error");

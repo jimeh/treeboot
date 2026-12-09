@@ -1,8 +1,8 @@
 use predicates::prelude::*;
 
 use crate::cases::support::{
-    assert_context_shape, assert_json_object_keys, canonical_path, git_repo, git_worktree,
-    parse_json, symlink_file, toml_string_path, treeboot, write_file,
+    assert_context_shape, assert_diagnostic_names, assert_json_object_keys, canonical_path,
+    git_repo, git_worktree, parse_json, symlink_file, toml_string_path, treeboot, write_file,
 };
 
 #[cfg(unix)]
@@ -175,12 +175,61 @@ copy = ["shared"]
 "#,
     );
 
-    treeboot()
+    let assert = treeboot()
         .arg("check")
         .current_dir(repo.worktree_path())
         .assert()
         .failure()
-        .stderr(predicate::str::contains("invalid ignore pattern"));
+        .stderr(predicate::str::contains("{a,b"));
+    assert_diagnostic_names(
+        &String::from_utf8_lossy(&assert.get_output().stderr),
+        &[repo.root_path(), repo.worktree_path()],
+        &["default_ignore"],
+    );
+}
+
+pub(crate) fn check_should_fail_for_invalid_default_ignore_without_file_operations() {
+    let repo = git_worktree();
+    let config = repo.worktree_path().join(".treeboot.toml");
+    for (value, shown) in [
+        ("'***/b'", "***/b"),
+        (r"'x7\/'", r"x7\/"),
+        ("'{a,b'", "{a,b"),
+        ("'x[z-a]'", "x[z-a]"),
+    ] {
+        write_file(
+            &config,
+            &format!("default_ignore = ['.DS_Store', {value}]\ncommands = ['echo ok']\n"),
+        );
+
+        let assert = treeboot()
+            .arg("check")
+            .current_dir(repo.worktree_path())
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains(shown));
+        assert_diagnostic_names(
+            &String::from_utf8_lossy(&assert.get_output().stderr),
+            &[repo.root_path(), repo.worktree_path()],
+            &["default_ignore"],
+        );
+    }
+}
+
+pub(crate) fn check_should_accept_valid_default_ignore_without_file_operations() {
+    let repo = git_worktree();
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        r##"default_ignore = [".DS_Store", "*.{log,tmp}", "!keep.log", "# comment"]"##,
+    );
+
+    treeboot()
+        .arg("check")
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success()
+        .stderr(predicate::str::is_empty())
+        .stdout("treeboot: check ok\n");
 }
 
 pub(crate) fn check_should_fail_for_unsupported_path_patterns() {
@@ -237,10 +286,20 @@ pub(crate) fn check_should_fail_for_unsupported_path_patterns() {
     ];
 
     for (value, shown) in patterns {
-        for contents in [
-            format!("copy = [{{ source = \"shared\", ignore = [{value}] }}]"),
-            format!("default_ignore = [{value}]\ncopy = [\"shared\"]"),
-            format!("copy = [{{ source = \"shared\", include = [{value}] }}]"),
+        // Each row also names the list the entry came from.
+        for (contents, list) in [
+            (
+                format!("copy = [{{ source = \"shared\", ignore = [{value}] }}]"),
+                "ignore",
+            ),
+            (
+                format!("default_ignore = [{value}]\ncopy = [\"shared\"]"),
+                "default_ignore",
+            ),
+            (
+                format!("copy = [{{ source = \"shared\", include = [{value}] }}]"),
+                "include",
+            ),
         ] {
             write_file(&config, &contents);
 
@@ -249,6 +308,11 @@ pub(crate) fn check_should_fail_for_unsupported_path_patterns() {
                 .current_dir(repo.worktree_path())
                 .assert()
                 .code(1);
+            assert_diagnostic_names(
+                &String::from_utf8_lossy(&assert.get_output().stderr),
+                &[repo.root_path(), repo.worktree_path()],
+                &[list],
+            );
             if let Some(shown) = shown {
                 assert.stderr(predicate::str::contains(shown));
             }

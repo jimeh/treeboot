@@ -3,7 +3,8 @@ use std::ffi::OsStr;
 use predicates::prelude::*;
 
 use crate::cases::support::{
-    canonical_path, display_path, git_repo, git_worktree, symlink_file, treeboot, write_file,
+    assert_diagnostic_names, canonical_path, display_path, git_repo, git_worktree, symlink_file,
+    treeboot, write_file,
 };
 
 #[cfg(unix)]
@@ -150,6 +151,77 @@ pub(crate) fn copy_should_reject_unsupported_path_patterns_before_side_effects()
 
         assert!(!repo.worktree_path().join(".env").exists(), "`{pattern}`");
         assert!(!repo.worktree_path().join("shared").exists(), "`{pattern}`");
+    }
+}
+
+pub(crate) fn copy_and_sync_should_reject_invalid_config_default_ignore_before_side_effects() {
+    let repo = git_worktree();
+    std::fs::create_dir_all(repo.root_path().join("shared"))
+        .expect("source directory should be created");
+    write_file(&repo.root_path().join("shared/config"), "copy\n");
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        "default_ignore = ['***/b']\n",
+    );
+
+    for command in ["copy", "sync"] {
+        let assert = treeboot()
+            .args([command, "shared"])
+            .current_dir(repo.worktree_path())
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("***/b"));
+        assert_diagnostic_names(
+            &String::from_utf8_lossy(&assert.get_output().stderr),
+            &[repo.root_path(), repo.worktree_path()],
+            &["default_ignore"],
+        );
+
+        assert!(!repo.worktree_path().join("shared").exists(), "{command}");
+    }
+
+    // Symlink never applies `default_ignore`, so it does not validate it.
+    treeboot()
+        .args(["symlink", "shared"])
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success();
+    assert!(
+        std::fs::symlink_metadata(repo.worktree_path().join("shared"))
+            .expect("symlink should exist")
+            .file_type()
+            .is_symlink()
+    );
+}
+
+pub(crate) fn copy_should_name_cli_pattern_flags_in_errors() {
+    let repo = git_worktree();
+    std::fs::create_dir_all(repo.root_path().join("shared"))
+        .expect("source directory should be created");
+    write_file(&repo.root_path().join("shared/config"), "copy\n");
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        "default_ignore = ['.DS_Store']\n",
+    );
+
+    for (flag, pattern) in [
+        ("--ignore", "***/b"),
+        ("--include", "{a,b"),
+        ("--include", "!docs"),
+    ] {
+        let assert = treeboot()
+            .args(["copy", "shared", flag, pattern])
+            .current_dir(repo.worktree_path())
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains(pattern));
+        assert_diagnostic_names(
+            &String::from_utf8_lossy(&assert.get_output().stderr),
+            &[repo.root_path(), repo.worktree_path()],
+            &[flag],
+        );
+
+        assert!(!repo.worktree_path().join("shared").exists(), "{flag}");
     }
 }
 

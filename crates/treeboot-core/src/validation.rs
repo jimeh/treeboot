@@ -7,7 +7,8 @@ use crate::config::include_with_delete_message;
 use crate::context;
 use crate::file_system::{TargetAncestorIssue, inspect_target_ancestors, matching_target_anchor};
 use crate::path_filter::{
-    PathIgnoreRules, PathIncludeRules, include_matches_any_source_path, invalid_include_pattern,
+    IncludePatternIssue, PathIgnoreRules, PathIncludeRules, PatternListError,
+    include_matches_any_source_path, invalid_include_pattern,
 };
 use crate::paths::{self, is_within};
 use crate::{
@@ -41,6 +42,73 @@ impl From<ConfigRuntimeOptions> for ActionPlanOptions {
 pub(super) enum FilePlanOrigin<'a> {
     Config(&'a Path),
     Manual { operation: FileOperationKind },
+}
+
+impl FilePlanOrigin<'_> {
+    const fn is_manual(self) -> bool {
+        matches!(self, Self::Manual { .. })
+    }
+}
+
+/// An operation-local pattern list named in pattern errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OperationPatternList {
+    Ignore,
+    Include,
+}
+
+impl OperationPatternList {
+    /// Returns the list's name as the user supplies it: the config key for
+    /// manifest plans and the command-line flag for manual plans.
+    ///
+    /// Config and manual planning validate `default_ignore` on its own before
+    /// merging it into an operation's `ignore` list, so errors in parsed
+    /// configs and CLI input land on an operation-local entry. For callers
+    /// that build operations themselves, `ignore` names the operation's
+    /// effective ignore list, as normalized config output shows it.
+    pub(crate) const fn label(self, manual: bool) -> &'static str {
+        match (self, manual) {
+            (Self::Ignore, false) => "ignore",
+            (Self::Include, false) => "include",
+            (Self::Ignore, true) => "--ignore",
+            (Self::Include, true) => "--include",
+        }
+    }
+}
+
+/// Returns the message for an include entry that is not an effective positive
+/// pattern, naming the lists as the user supplies them.
+pub(crate) fn include_issue_message(
+    issue: IncludePatternIssue,
+    pattern: &str,
+    manual: bool,
+) -> String {
+    issue.message(
+        pattern,
+        OperationPatternList::Include.label(manual),
+        OperationPatternList::Ignore.label(manual),
+    )
+}
+
+/// Validates `default_ignore` as a pattern list of its own.
+///
+/// Bootstrap validation runs this whether or not any copy or sync operation
+/// exists, and manual copy and sync run it before merging the discovered
+/// config's `default_ignore` into `--ignore`.
+pub(crate) fn validate_default_ignore(path: &Path, default_ignore: &[String]) -> Result<()> {
+    PathIgnoreRules::new(Path::new(""), default_ignore)
+        .map(drop)
+        .map_err(|error| {
+            invalid_config_error(
+                path,
+                None,
+                format!(
+                    "invalid default_ignore pattern `{}`: {}",
+                    error.entry(),
+                    error.kind()
+                ),
+            )
+        })
 }
 
 /// Source of a validated action plan.
@@ -209,6 +277,7 @@ impl ActionPlan {
                 format!("failed to resolve worktree path: {source}"),
             )
         })?;
+        validate_default_ignore(path, &manifest.options.default_ignore)?;
         let (files, warnings) = plan_file_operations(
             FilePlanOrigin::Config(path),
             &manifest.files,
@@ -1161,15 +1230,8 @@ fn operation_ignore_rules(
 
     PathIgnoreRules::new(source_path, &operation.ignore)
         .map(Some)
-        .map_err(|source| {
-            file_plan_error(
-                origin,
-                Some(operation.declaration),
-                format!(
-                    "invalid ignore pattern for {}: {source}",
-                    operation_summary(origin, operation)
-                ),
-            )
+        .map_err(|error| {
+            pattern_list_error(origin, operation, OperationPatternList::Ignore, &error)
         })
 }
 
@@ -1207,7 +1269,7 @@ fn operation_include_rules(
                 Some(operation.declaration),
                 format!(
                     "{} for {}",
-                    issue.message(pattern),
+                    include_issue_message(issue, pattern, origin.is_manual()),
                     operation_summary(origin, operation)
                 ),
             );
@@ -1216,16 +1278,28 @@ fn operation_include_rules(
 
     PathIncludeRules::new(source_path, &operation.include)
         .map(Some)
-        .map_err(|source| {
-            file_plan_error(
-                origin,
-                Some(operation.declaration),
-                format!(
-                    "invalid include pattern for {}: {source}",
-                    operation_summary(origin, operation)
-                ),
-            )
+        .map_err(|error| {
+            pattern_list_error(origin, operation, OperationPatternList::Include, &error)
         })
+}
+
+fn pattern_list_error(
+    origin: FilePlanOrigin<'_>,
+    operation: &FileOperation,
+    list: OperationPatternList,
+    error: &PatternListError,
+) -> Error {
+    file_plan_error(
+        origin,
+        Some(operation.declaration),
+        format!(
+            "invalid {} pattern `{}` for {}: {}",
+            list.label(origin.is_manual()),
+            error.entry(),
+            operation_summary(origin, operation),
+            error.kind()
+        ),
+    )
 }
 
 fn plan_commands(
@@ -1599,7 +1673,7 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
-    use crate::test_support::{symlink_dir, symlink_file};
+    use crate::test_support::{oversized_pattern_entries, symlink_dir, symlink_file};
 
     fn span() -> SourceSpan {
         SourceSpan {
@@ -1710,6 +1784,197 @@ mod tests {
             include: include.iter().map(ToString::to_string).collect(),
             ..file_operation(operation, root, worktree, source, source)
         }
+    }
+
+    fn config_with_default_ignore(default_ignore: &[&str], files: Vec<FileOperation>) -> Config {
+        let mut config = empty_config();
+        config.options.default_ignore = default_ignore.iter().map(ToString::to_string).collect();
+        config.files = files;
+        config
+    }
+
+    fn config_invalid_message(error: Error) -> String {
+        match error {
+            Error::ConfigInvalid { path, message } => {
+                assert_eq!(path, Path::new(".treeboot.toml"));
+                message
+            }
+            other => panic!("expected an invalid config error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn plan_should_reject_invalid_default_ignore_without_file_operations() {
+        let (root, worktree) = temp_workspace("default-ignore-no-ops");
+        let config = config_with_default_ignore(&["tmp", "x  [z-a]  "], Vec::new());
+
+        let error =
+            plan(&config, &root, &worktree).expect_err("invalid default_ignore should fail");
+
+        assert_eq!(
+            config_invalid_message(error),
+            "invalid default_ignore pattern `x  [z-a]  `: invalid range; 'z' > 'a'"
+        );
+    }
+
+    #[test]
+    fn plan_should_accept_valid_default_ignore_without_file_operations() {
+        let (root, worktree) = temp_workspace("default-ignore-valid-no-ops");
+        let config = config_with_default_ignore(&[".DS_Store", "*.{log,tmp}"], Vec::new());
+
+        plan(&config, &root, &worktree).expect("valid default_ignore should plan");
+    }
+
+    #[test]
+    fn plan_should_name_the_default_ignore_entry_where_the_list_fails_to_compile() {
+        let (root, worktree) = temp_workspace("default-ignore-oversized");
+        let entries = oversized_pattern_entries(30);
+        let default_ignore = entries.iter().map(String::as_str).collect::<Vec<_>>();
+        let config = config_with_default_ignore(&default_ignore, Vec::new());
+
+        let message = config_invalid_message(
+            plan(&config, &root, &worktree).expect_err("oversized default_ignore should fail"),
+        );
+
+        let prefix = "invalid default_ignore pattern `";
+        let failing = entries
+            .iter()
+            .find(|entry| message.starts_with(&format!("{prefix}{entry}`")))
+            .expect("the error should name a default_ignore entry");
+        assert!(
+            message.starts_with(&format!(
+                "{prefix}{failing}`: the pattern list fails to compile at this entry: "
+            )),
+            "{message}"
+        );
+    }
+
+    /// Asserts that `message` names, after `prefix`, the operation-local
+    /// entry of `merged` whose addition makes the list fail to compile, while
+    /// the first `default_len` entries and the operation-local entries each
+    /// compile alone.
+    fn assert_operation_local_failure(
+        message: &str,
+        prefix: &str,
+        merged: &[String],
+        default_len: usize,
+    ) {
+        let root = Path::new("shared");
+        assert!(PathIgnoreRules::new(root, &merged[..default_len]).is_ok());
+        assert!(PathIgnoreRules::new(root, &merged[default_len..]).is_ok());
+        let named = message
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.split_once('`'))
+            .map(|(entry, _)| entry)
+            .unwrap_or_else(|| panic!("`{message}` should start with `{prefix}`"));
+        let index = merged
+            .iter()
+            .position(|entry| entry == named)
+            .expect("the error should name an entry of the list");
+        assert!(index >= default_len, "`{named}` is not operation-local");
+        assert!(PathIgnoreRules::new(root, &merged[..index]).is_ok());
+        assert!(PathIgnoreRules::new(root, &merged[..=index]).is_err());
+        assert!(
+            message.contains(": the pattern list fails to compile at this entry: "),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn plan_should_name_the_operation_ignore_entry_where_merged_default_ignore_fails() {
+        let (root, worktree) = temp_workspace("merged-ignore-oversized");
+        std::fs::create_dir_all(root.join("shared")).expect("source should be created");
+        let entries = oversized_pattern_entries(30);
+        // Config parsing prepends `default_ignore` to each copy or sync `ignore`.
+        let operation = FileOperation {
+            ignore: entries.clone(),
+            ..file_operation(
+                FileOperationKind::Copy,
+                &root,
+                &worktree,
+                "shared",
+                "shared",
+            )
+        };
+        let default_ignore = entries[..15].iter().map(String::as_str).collect::<Vec<_>>();
+        let config = config_with_default_ignore(&default_ignore, vec![operation]);
+
+        let message = config_invalid_message(
+            plan(&config, &root, &worktree).expect_err("merged ignore list should fail"),
+        );
+
+        assert_operation_local_failure(&message, "invalid ignore pattern `", &entries, 15);
+        assert!(
+            message.contains("` for copy shared -> shared at line 1, column 1: "),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn manual_plan_should_name_the_cli_ignore_entry_where_merged_default_ignore_fails() {
+        let (root, worktree) = temp_workspace("manual-merged-ignore-oversized");
+        std::fs::create_dir_all(root.join("shared")).expect("source should be created");
+        let entries = oversized_pattern_entries(30);
+        // Manual copy prepends the config's `default_ignore` to `--ignore`.
+        let operation = FileOperation {
+            ignore: entries.clone(),
+            ..file_operation(
+                FileOperationKind::Copy,
+                &root,
+                &worktree,
+                "shared",
+                "shared",
+            )
+        };
+
+        let error = ActionPlan::from_file_operations(
+            &context(&root, &worktree),
+            PlanOrigin::Manual {
+                operation: FileOperationKind::Copy,
+            },
+            &[operation],
+            ActionPlanOptions::default(),
+        )
+        .expect_err("merged ignore list should fail");
+
+        let Error::FileOperationInvalid { operation, message } = error else {
+            panic!("expected an invalid file operation error, got {error:?}");
+        };
+        assert_eq!(operation, "copy");
+        assert_operation_local_failure(&message, "invalid --ignore pattern `", &entries, 15);
+        assert!(
+            message.contains("` for copy shared -> shared: "),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn manual_plan_should_name_the_cli_include_entry() {
+        let (root, worktree) = temp_workspace("manual-invalid-include");
+        std::fs::create_dir_all(root.join("shared")).expect("source should be created");
+        let operation = include_operation(
+            FileOperationKind::Copy,
+            &root,
+            &worktree,
+            "shared",
+            &["docs/**", "{a,b"],
+        );
+
+        let error = ActionPlan::from_file_operations(
+            &context(&root, &worktree),
+            PlanOrigin::Manual {
+                operation: FileOperationKind::Copy,
+            },
+            &[operation],
+            ActionPlanOptions::default(),
+        )
+        .expect_err("invalid include should fail");
+
+        assert_eq!(
+            error.to_string(),
+            "invalid copy file operation: invalid --include pattern `{a,b` for copy shared -> \
+             shared: unclosed brace group; escape a literal `{` as `\\{`"
+        );
     }
 
     #[test]
@@ -1931,7 +2196,13 @@ mod tests {
         )
         .expect_err("negated include should fail");
 
-        assert!(error.to_string().contains("uses `!` negation"));
+        assert!(
+            error.to_string().contains(
+                "--include pattern `!docs` uses `!` negation; use `--ignore` to exclude paths \
+                 for copy shared -> shared"
+            ),
+            "{error}"
+        );
     }
 
     #[test]

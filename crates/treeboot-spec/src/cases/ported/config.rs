@@ -2,8 +2,8 @@ use predicates::prelude::*;
 use tempfile::TempDir;
 
 use crate::cases::support::{
-    assert_json_object_keys, canonical_path, git_repo, git_worktree, parse_json, treeboot,
-    write_file,
+    assert_diagnostic_names, assert_json_object_keys, canonical_path, git_repo, git_worktree,
+    parse_json, treeboot, write_file,
 };
 
 pub(crate) fn config_command_should_print_normalized_config() {
@@ -666,6 +666,34 @@ copy = [
         .stdout(predicate::str::contains("\"files\""))
         .stderr(predicate::str::contains("treeboot: warning"))
         .stderr(predicate::str::contains("duplicate configured target"));
+}
+
+pub(crate) fn config_command_json_should_warn_for_invalid_default_ignore() {
+    let repo = git_worktree();
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        "default_ignore = ['***/b']\n",
+    );
+
+    let assert = treeboot()
+        .args(["config", "--json"])
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("treeboot: warning:"))
+        .stderr(predicate::str::contains("***/b"));
+    let output = assert.get_output();
+    assert_diagnostic_names(
+        &String::from_utf8_lossy(&output.stderr),
+        &[repo.root_path(), repo.worktree_path()],
+        &["bootstrap", "default_ignore"],
+    );
+
+    let json = parse_json(output.stdout.clone(), "config");
+    assert_eq!(
+        json["config"]["default_ignore"],
+        serde_json::json!(["***/b"])
+    );
 }
 
 pub(crate) fn config_command_should_warn_when_config_strict_would_fail() {

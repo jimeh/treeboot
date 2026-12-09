@@ -145,13 +145,14 @@ fn plan_file_operation_group_should_reject_invalid_ignore_pattern() {
     let error = plan_file_operation_group(&plan, &operation, FilePlanningOptions::default())
         .expect_err("invalid ignore pattern should fail planning");
 
-    assert!(matches!(
-        error,
-        Error::FileOperationInvalid {
-            operation: "copy",
-            ..
-        }
-    ));
+    let Error::FileOperationInvalid { operation, message } = error else {
+        panic!("expected an invalid file operation error, got {error:?}");
+    };
+    assert_eq!(operation, "copy");
+    assert_eq!(
+        message,
+        "invalid ignore pattern `{a,b`: unclosed brace group; escape a literal `{` as `\\{`"
+    );
 }
 
 fn action_targets(actions: &[FileAction]) -> Vec<String> {
@@ -314,7 +315,50 @@ fn include_should_reject_invalid_glob_patterns() {
     let error = plan_file_operation_group(&plan, &operation, FilePlanningOptions::default())
         .expect_err("invalid include pattern should fail planning");
 
-    assert!(error.to_string().contains("invalid include pattern"));
+    assert!(
+        error
+            .to_string()
+            .contains("invalid include pattern `{a,b`: unclosed brace group")
+    );
+}
+
+#[test]
+fn manual_plans_should_name_cli_flags_in_pattern_errors() {
+    let (root, worktree) = temp_workspace("manual-invalid-patterns");
+    fs::create_dir_all(root.join("shared")).expect("source dir should be created");
+    let base = operation(
+        FileOperationKind::Copy,
+        &root,
+        &worktree,
+        "shared",
+        "shared",
+    );
+    for (operation, expected) in [
+        (
+            base.clone()
+                .with_ignore(vec!["tmp".to_owned(), "x[z-a]".to_owned()]),
+            "invalid --ignore pattern `x[z-a]`: invalid range; 'z' > 'a'",
+        ),
+        (
+            base.with_include(vec!["{a,b".to_owned()]),
+            "invalid --include pattern `{a,b`: unclosed brace group",
+        ),
+    ] {
+        let plan = ActionPlan::from_parts_unchecked(
+            context(&root, &worktree),
+            PlanOrigin::Manual {
+                operation: FileOperationKind::Copy,
+            },
+            None,
+            vec![operation.clone()],
+            Vec::new(),
+        );
+
+        let error = plan_file_operation_group(&plan, &operation, FilePlanningOptions::default())
+            .expect_err("invalid manual pattern should fail planning");
+
+        assert!(error.to_string().contains(expected), "{error}");
+    }
 }
 
 #[test]
@@ -323,9 +367,15 @@ fn include_should_reject_inert_patterns_during_planning() {
     fs::create_dir_all(root.join("shared")).expect("source dir should be created");
 
     for (pattern, message) in [
-        ("!docs", "negation"),
-        ("", "blank"),
-        ("# comment", "comment"),
+        (
+            "!docs",
+            "include pattern `!docs` uses `!` negation; use `ignore` to exclude paths",
+        ),
+        ("", "include pattern \"\" is blank"),
+        (
+            "# comment",
+            "include pattern `# comment` is a gitignore comment",
+        ),
     ] {
         let operation = operation(
             FileOperationKind::Copy,
@@ -335,15 +385,36 @@ fn include_should_reject_inert_patterns_during_planning() {
             "shared",
         )
         .with_include(vec![pattern.to_owned()]);
-        let plan = plan(&root, &worktree, vec![operation.clone()]);
-
-        let error = plan_file_operation_group(&plan, &operation, FilePlanningOptions::default())
-            .expect_err("inert include pattern should fail planning");
-
-        assert!(
-            error.to_string().contains(message),
-            "pattern {pattern:?} should mention {message}: {error}"
+        let manifest_plan = plan(&root, &worktree, vec![operation.clone()]);
+        let manual_plan = ActionPlan::from_parts_unchecked(
+            context(&root, &worktree),
+            PlanOrigin::Manual {
+                operation: FileOperationKind::Copy,
+            },
+            None,
+            vec![operation.clone()],
+            Vec::new(),
         );
+
+        for (plan, expected) in [
+            (manifest_plan, format!("copy file operation: {message}")),
+            (
+                manual_plan,
+                format!(
+                    "copy file operation: --{}",
+                    message.replace("`ignore`", "`--ignore`")
+                ),
+            ),
+        ] {
+            let error =
+                plan_file_operation_group(&plan, &operation, FilePlanningOptions::default())
+                    .expect_err("inert include pattern should fail planning");
+
+            assert!(
+                error.to_string().contains(&expected),
+                "pattern {pattern:?} should mention {expected}: {error}"
+            );
+        }
     }
 }
 
