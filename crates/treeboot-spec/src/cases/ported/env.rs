@@ -241,13 +241,20 @@ pub(crate) fn env_should_support_text_format_and_yaml_shortcut() {
         .stderr(predicate::str::is_empty())
         .stdout(predicate::str::contains("TREEBOOT_DEFAULT_BRANCH="));
 
-    treeboot()
+    let yaml = treeboot()
         .args(["env", "--yaml"])
         .current_dir(repo.worktree_path())
         .assert()
         .success()
         .stderr(predicate::str::is_empty())
-        .stdout(predicate::str::contains("TREEBOOT_WORKTREE_PATH:"));
+        .get_output()
+        .stdout
+        .clone();
+    let yaml: serde_json::Value = yaml_serde::from_slice(&yaml).expect("env YAML should parse");
+    assert_eq!(
+        yaml["TREEBOOT_WORKTREE_PATH"],
+        canonical_path(repo.worktree_path()).display().to_string()
+    );
 }
 
 pub(crate) fn env_root_option_should_override_source_checkout() {

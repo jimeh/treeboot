@@ -55,14 +55,17 @@ pub(crate) fn status_should_support_json_yaml_and_text_formats() {
         expected_worktree.display().to_string()
     );
 
-    treeboot()
+    let yaml = treeboot()
         .args(["status", "--yaml"])
         .current_dir(repo.worktree_path())
         .assert()
         .success()
         .stderr(predicate::str::is_empty())
-        .stdout(predicate::str::contains("context:"))
-        .stdout(predicate::str::contains("config:"));
+        .get_output()
+        .stdout
+        .clone();
+    let yaml: serde_json::Value = yaml_serde::from_slice(&yaml).expect("status YAML should parse");
+    assert_eq!(yaml, json);
 
     treeboot()
         .args(["status", "--format", "text"])

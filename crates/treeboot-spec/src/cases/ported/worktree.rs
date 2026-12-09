@@ -175,13 +175,18 @@ pub(crate) fn worktree_id_and_slug_should_print_bare_text_and_exact_structured_s
     assert_eq!(slug_json["slug"], slug.trim());
     assert_eq!(slug_json["slug"], env_json["TREEBOOT_WORKTREE_SLUG"]);
 
-    treeboot()
+    let yaml = treeboot()
         .args(["worktree", "slug", "--yaml"])
         .current_dir(repo.worktree_path())
         .assert()
         .success()
         .stderr(predicate::str::is_empty())
-        .stdout(predicate::str::contains(format!("slug: {}", slug.trim())));
+        .get_output()
+        .stdout
+        .clone();
+    let yaml: serde_json::Value = yaml_serde::from_slice(&yaml)
+        .unwrap_or_else(|error| panic!("worktree slug YAML should parse: {error}"));
+    assert_eq!(yaml, slug_json);
 }
 
 pub(crate) fn worktree_path_and_list_should_use_candidate_local_config_and_contract_order() {
@@ -268,16 +273,18 @@ pub(crate) fn worktree_path_and_list_should_use_candidate_local_config_and_contr
         .stdout(predicate::str::contains(linked_id))
         .stdout(predicate::str::contains(second_id));
 
-    treeboot()
+    let yaml = treeboot()
         .args(["worktree", "list", "--yaml"])
         .current_dir(repo.worktree_path())
         .assert()
         .success()
         .stderr(predicate::str::is_empty())
-        .stdout(predicate::str::starts_with("worktrees:"))
-        .stdout(predicate::str::contains("id:"))
-        .stdout(predicate::str::contains("slug:"))
-        .stdout(predicate::str::contains("path:"));
+        .get_output()
+        .stdout
+        .clone();
+    let yaml: serde_json::Value = yaml_serde::from_slice(&yaml)
+        .unwrap_or_else(|error| panic!("worktree list YAML should parse: {error}"));
+    assert_eq!(yaml, json);
 }
 
 pub(crate) fn worktree_list_should_keep_main_first_when_a_linked_path_sorts_before_it() {
