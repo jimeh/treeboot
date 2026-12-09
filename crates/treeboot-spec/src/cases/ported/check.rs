@@ -192,6 +192,35 @@ pub(crate) fn check_should_fail_for_unsupported_path_patterns() {
         (r"'x\'", r"x\"),
         // The marker identifies the pattern however the error shows the NUL.
         (r#""nul-marker\u0000x""#, "nul-marker"),
+        // Brace groups that are not a flat list of two or more non-empty
+        // alternatives without `/` or `**`.
+        ("'{a,b'", "'{a,b'"),
+        ("'a}'", "'a}'"),
+        ("'{}'", "'{}'"),
+        ("'{a}'", "'{a}'"),
+        ("'{a,}'", "'{a,}'"),
+        ("'{a,{b,c}}'", "'{a,{b,c}}'"),
+        ("'{a/b,c}'", "'{a/b,c}'"),
+        ("'{**,a}'", "'{**,a}'"),
+        ("'*{*,b}/x'", "'*{*,b}/x'"),
+        (
+            "'{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}'",
+            "more than 256 patterns",
+        ),
+        // Runs of `*` that Git reads as matching across directories in a
+        // form the pattern compiler reads differently.
+        ("'***/b'", "'***/b'"),
+        ("'a**/b'", "'a**/b'"),
+        ("'x/a**'", "'x/a**'"),
+        // Runs of `*` next to `\`.
+        (r"'x/**\q'", r"'x/**\q'"),
+        (r"'**\/b'", r"'**\/b'"),
+        // Final `/` forms that Git matches nothing with.
+        (r"'x7\/'", r"x7\/"),
+        (r"'x\\/'", r"'x\\/'"),
+        ("'**//'", "'**//'"),
+        ("'/'", "'/': a pattern made only of `/` matches nothing"),
+        ("'//'", "'//': a pattern made only of `/` matches nothing"),
     ];
 
     for (value, shown) in patterns {
@@ -210,6 +239,32 @@ pub(crate) fn check_should_fail_for_unsupported_path_patterns() {
                 .stderr(predicate::str::contains(shown));
         }
     }
+}
+
+pub(crate) fn check_should_accept_git_compatible_path_patterns() {
+    let repo = git_worktree();
+    std::fs::create_dir_all(repo.root_path().join("shared/x/b"))
+        .expect("source directory should be created");
+    write_file(&repo.root_path().join("shared/x/b/app.ts"), "ts\n");
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        r#"
+default_ignore = ["**/b", "x/**/b", 'a\/**/b', "x/**", "**.log", "x/a**b", "*.{log,tmp}"]
+copy = [
+  { source = "shared", ignore = ["!keep/", '\{a,b\}', "/{a,b}/", "{!a,#b}"] },
+  { source = "shared", target = "other", include = ["x/**/*.{js,ts}", "{x,y}/b/"] },
+]
+"#,
+    );
+
+    treeboot()
+        .arg("check")
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("treeboot: check ok"))
+        .stdout(predicate::str::contains("warning").not())
+        .stderr(predicate::str::is_empty());
 }
 
 pub(crate) fn check_should_succeed_for_missing_config_unless_strict() {

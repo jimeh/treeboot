@@ -1446,6 +1446,112 @@ pub(crate) fn run_sync_delete_should_reject_unsupported_bracket_patterns_before_
     }
 }
 
+pub(crate) fn run_sync_delete_should_reject_unsupported_slash_and_brace_patterns_before_side_effects()
+ {
+    let repo = git_worktree();
+    let config = repo.worktree_path().join(".treeboot.toml");
+    std::fs::create_dir_all(repo.root_path().join("shared"))
+        .expect("sync source should be created");
+    std::fs::create_dir_all(repo.worktree_path().join("shared/keep"))
+        .expect("target-only directory should be created");
+    write_file(&repo.root_path().join(".env"), "TOKEN=1\n");
+    write_file(&repo.root_path().join("shared/config"), "value\n");
+    write_file(&repo.worktree_path().join("shared/keep/file"), "keep\n");
+
+    // Git matches nothing with these entries, so none may protect `keep/`.
+    for pattern in [r"keep\/", r"\/", r"**\/", "/", "**//", "{keep}", "{keep,}"] {
+        write_file(
+            &config,
+            &format!(
+                "copy = [\".env\"]\n\
+                 sync = [{{ source = \"shared\", target = \"shared\", delete = true, \
+                 ignore = ['{pattern}'] }}]\n"
+            ),
+        );
+
+        treeboot()
+            .arg("run")
+            .current_dir(repo.worktree_path())
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains(format!(
+                "error parsing glob '{pattern}'"
+            )));
+
+        assert!(!repo.worktree_path().join(".env").exists(), "`{pattern}`");
+        assert!(
+            !repo.worktree_path().join("shared/config").exists(),
+            "`{pattern}`"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.worktree_path().join("shared/keep/file"))
+                .expect("target-only file should remain readable"),
+            "keep\n",
+            "`{pattern}`"
+        );
+    }
+}
+
+pub(crate) fn run_copy_should_apply_brace_group_ignore() {
+    let repo = git_worktree();
+    std::fs::create_dir_all(repo.root_path().join("shared/nested"))
+        .expect("source directory should be created");
+    for name in ["app.log", "nested/app.tmp", "app.txt", "{x,y}", "x"] {
+        write_file(&repo.root_path().join("shared").join(name), "data\n");
+    }
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        r#"copy = [{ source = "shared", ignore = ["*.{log,tmp}", '\{x,y\}'] }]"#,
+    );
+
+    treeboot()
+        .arg("run")
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success();
+
+    let target = repo.worktree_path().join("shared");
+    assert!(!target.join("app.log").exists());
+    assert!(!target.join("nested/app.tmp").exists());
+    assert!(!target.join("{x,y}").exists());
+    assert!(target.join("app.txt").is_file());
+    assert!(target.join("x").is_file());
+}
+
+pub(crate) fn run_copy_include_should_not_prune_bracket_slash_directories() {
+    let repo = git_worktree();
+    std::fs::create_dir_all(repo.root_path().join("shared/a/mid/deep"))
+        .expect("source directory should be created");
+    write_file(&repo.root_path().join("shared/a/mid/deep/file"), "deep\n");
+    write_file(&repo.root_path().join("shared/a/other"), "other\n");
+    // A bracket expression never matches `/`, so `[a/]` matches the `a`
+    // directory and its `/` does not start a new path segment.
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        r#"copy = [{ source = "shared", include = ["/[a/]/mid/deep/file"] }]"#,
+    );
+
+    treeboot()
+        .arg("check")
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("warning").not());
+
+    treeboot()
+        .arg("run")
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success();
+
+    assert_eq!(
+        std::fs::read_to_string(repo.worktree_path().join("shared/a/mid/deep/file"))
+            .expect("included file should be copied"),
+        "deep\n"
+    );
+    assert!(!repo.worktree_path().join("shared/a/other").exists());
+}
+
 pub(crate) fn run_copy_should_skip_paths_matching_posix_class_ignore() {
     let repo = git_worktree();
     std::fs::create_dir_all(repo.root_path().join("shared"))
