@@ -1459,6 +1459,8 @@ pub(crate) fn run_sync_delete_should_reject_unsupported_slash_and_brace_patterns
     write_file(&repo.worktree_path().join("shared/keep/file"), "keep\n");
 
     // Git matches nothing with these entries, so none may protect `keep/`.
+    // The error must name each entry, except `\/` and `/`, which other
+    // output may contain.
     for pattern in [r"keep\/", r"\/", r"**\/", "/", "**//", "{keep}", "{keep,}"] {
         write_file(
             &config,
@@ -1469,14 +1471,14 @@ pub(crate) fn run_sync_delete_should_reject_unsupported_slash_and_brace_patterns
             ),
         );
 
-        treeboot()
+        let assert = treeboot()
             .arg("run")
             .current_dir(repo.worktree_path())
             .assert()
-            .code(1)
-            .stderr(predicate::str::contains(format!(
-                "error parsing glob '{pattern}'"
-            )));
+            .code(1);
+        if !matches!(pattern, r"\/" | "/") {
+            assert.stderr(predicate::str::contains(pattern));
+        }
 
         assert!(!repo.worktree_path().join(".env").exists(), "`{pattern}`");
         assert!(
@@ -1516,6 +1518,86 @@ pub(crate) fn run_copy_should_apply_brace_group_ignore() {
     assert!(!target.join("{x,y}").exists());
     assert!(target.join("app.txt").is_file());
     assert!(target.join("x").is_file());
+}
+
+pub(crate) fn run_copy_should_read_brace_alternative_prefixes_literally() {
+    let repo = git_worktree();
+    std::fs::create_dir_all(repo.root_path().join("shared"))
+        .expect("source directory should be created");
+    for name in ["!a", "#b", "a", "b"] {
+        write_file(&repo.root_path().join("shared").join(name), "data\n");
+    }
+    // A leading `!` or `#` that an alternative supplies is literal text.
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        r#"copy = [{ source = "shared", ignore = ["{!a,#b}"] }]"#,
+    );
+
+    treeboot()
+        .arg("run")
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success();
+
+    let target = repo.worktree_path().join("shared");
+    assert!(!target.join("!a").exists());
+    assert!(!target.join("#b").exists());
+    assert!(target.join("a").is_file());
+    assert!(target.join("b").is_file());
+}
+
+#[cfg(unix)]
+pub(crate) fn run_copy_should_keep_brace_alternative_trailing_spaces() {
+    let repo = git_worktree();
+    std::fs::create_dir_all(repo.root_path().join("shared"))
+        .expect("source directory should be created");
+    for name in ["a", "b ", "b"] {
+        write_file(&repo.root_path().join("shared").join(name), "data\n");
+    }
+    // A trailing space that an alternative supplies stays part of the pattern.
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        r#"copy = [{ source = "shared", ignore = ["{a,b }"] }]"#,
+    );
+
+    treeboot()
+        .arg("run")
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success();
+
+    let target = repo.worktree_path().join("shared");
+    assert!(!target.join("a").exists());
+    assert!(!target.join("b ").exists());
+    assert!(target.join("b").is_file());
+}
+
+pub(crate) fn run_copy_should_anchor_patterns_with_bracket_or_escaped_slashes() {
+    let repo = git_worktree();
+    for name in ["ab", "deep/ab", "x/a", "deep/x/a"] {
+        let path = repo.root_path().join("shared").join(name);
+        std::fs::create_dir_all(path.parent().expect("source file should have a parent"))
+            .expect("source directory should be created");
+        write_file(&path, "data\n");
+    }
+    // A `/` inside a bracket expression, or escaped as `\/`, anchors the
+    // pattern to the operation source although it is not a plain separator.
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        r#"copy = [{ source = "shared", ignore = ["[a/]b", 'x\/a'] }]"#,
+    );
+
+    treeboot()
+        .arg("run")
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success();
+
+    let target = repo.worktree_path().join("shared");
+    assert!(!target.join("ab").exists());
+    assert!(!target.join("x/a").exists());
+    assert!(target.join("deep/ab").is_file());
+    assert!(target.join("deep/x/a").is_file());
 }
 
 pub(crate) fn run_copy_include_should_not_prune_bracket_slash_directories() {

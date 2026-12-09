@@ -348,10 +348,16 @@ fn expand_segments(segments: &[BodySegment<'_>]) -> Vec<String> {
 }
 
 /// Builds the gitignore line for an expansion so the builder reads only the
-/// entry's own prefix and trailing spaces as syntax: a leading `!` or `#` and
-/// trailing spaces that an alternative supplies are escaped.
+/// entry's own prefix and trailing spaces as syntax: a leading `!` or `#` that
+/// an alternative supplies is escaped, and trailing spaces it supplies are
+/// kept by writing the last one as the bracket expression `[ ]`.
+///
+/// The last space is not escaped as `\ `: after a run of `*`, the glob
+/// compiler would read that `\` as a path separator on Windows and make the
+/// run match across directories. The `\` before a leading `!` or `#` never
+/// touches a `*`.
 fn expansion_line(negated: bool, expansion: &str) -> String {
-    let mut line = String::with_capacity(expansion.len() + 3);
+    let mut line = String::with_capacity(expansion.len() + 4);
     if negated {
         line.push('!');
     }
@@ -359,9 +365,9 @@ fn expansion_line(negated: bool, expansion: &str) -> String {
         line.push('\\');
     }
     if trim_trailing_unescaped_spaces(expansion).len() < expansion.len() {
-        // Escaping the last space keeps every space before it as well.
+        // Protecting the last space keeps every space before it as well.
         line.push_str(&expansion[..expansion.len() - 1]);
-        line.push_str("\\ ");
+        line.push_str("[ ]");
     } else {
         line.push_str(expansion);
     }
@@ -372,9 +378,11 @@ fn expansion_line(negated: bool, expansion: &str) -> String {
 /// Rejects a pattern body, after brace expansion, whose final `/` or `*` runs
 /// the glob compiler reads differently from Git.
 ///
-/// A final `/` directly after `\` is rejected: Git strips the `/` and keeps a
-/// dangling `\` that matches nothing, while the glob compiler reads an escaped
-/// directory-only `/`. A body ending in `//` is rejected because Git matches
+/// A final `/` directly after `\` is rejected: Git removes the `/` before it
+/// reads escapes, so after an odd number of `\` the pattern ends in a dangling
+/// `\` that matches nothing, and after an even number it matches a directory
+/// whose name ends in `\`, while the glob compiler drops the `\` as if it
+/// escaped the `/`. A body ending in `//` is rejected because Git matches
 /// nothing with it, while the glob compiler reads `**//` as matching every
 /// directory. A run of two or more unescaped `*` next to a `\` is
 /// rejected everywhere, since the glob compiler reads `\` there as a
@@ -386,11 +394,7 @@ fn expansion_line(negated: bool, expansion: &str) -> String {
 /// `/`, the only form the glob compiler also reads as recursive.
 fn check_expansion(body: &str) -> Result<(), String> {
     if body.ends_with("\\/") {
-        return Err(
-            "a final `/` directly after `\\` is not supported; Git reads it as a dangling \
-             `\\` that matches nothing"
-                .to_owned(),
-        );
+        return Err("a final `/` directly after `\\` is not supported".to_owned());
     }
 
     if body.ends_with("//") {
@@ -1459,7 +1463,8 @@ mod tests {
 
     #[test]
     fn brace_alternatives_should_keep_prefixes_and_trailing_spaces_literal() {
-        assert_eq!(prepared_lines("{!a,#b,c  }"), [r"\!a", r"\#b", r"c \ "]);
+        assert_eq!(prepared_lines("{!a,#b,c  }"), [r"\!a", r"\#b", "c [ ]"]);
+        assert_eq!(prepared_lines("!{a ,b}"), ["!a[ ]", "!b"]);
         assert_eq!(prepared_lines("!{!a,b}"), [r"!\!a", "!b"]);
 
         let literal = rules(&["{!a,#b,c  }"]);
@@ -1475,6 +1480,48 @@ mod tests {
         let trimmed = rules(&["{a,b}  "]);
         assert!(trimmed.is_ignored(Path::new("a"), false));
         assert!(!trimmed.is_ignored(Path::new("a  "), false));
+    }
+
+    /// Returns whether a `\` in `line` directly precedes or follows a `*`.
+    fn backslash_touches_star(line: &str) -> bool {
+        line.as_bytes()
+            .windows(2)
+            .any(|pair| matches!(pair, [b'\\', b'*'] | [b'*', b'\\']))
+    }
+
+    #[test]
+    fn prepared_lines_should_not_put_generated_backslashes_next_to_stars() {
+        // Alternatives that supply a trailing space, `!`, or `#` next to a
+        // run of `*`. A `\` there would read as a separator on Windows.
+        for entry in [
+            "/x/**{ ,z}",
+            "x/**{  ,z}",
+            "!/x/**{ ,z}",
+            "**{ ,z}",
+            "a**{b ,c}",
+            "*{ ,z}",
+            "{!,#}**",
+            "!{!,#}*",
+            "{!a,#b}/**",
+            "**/{!a,#b}",
+        ] {
+            for line in prepared_lines(entry) {
+                assert!(
+                    !backslash_touches_star(&line),
+                    "`{entry}` produced the builder line `{line}`"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn brace_alternative_trailing_space_should_not_make_star_runs_recursive() {
+        let rules = rules(&["/x/**{ ,z}"]);
+        assert!(rules.is_ignored(Path::new("x/keep "), false));
+        assert!(rules.is_ignored(Path::new("x/z"), false));
+        assert!(!rules.is_ignored(Path::new("x/dir/ "), false));
+        assert!(!rules.is_ignored(Path::new("x/dir/z"), false));
+        assert!(!rules.is_ignored(Path::new("x/keep"), false));
     }
 
     #[test]
@@ -1495,7 +1542,15 @@ mod tests {
                 groups(9)
             )
         );
-        // 256 * 2 = 512 with a trailing three-way group: rejected before
+        // One group of 257 alternatives is one expansion over the cap.
+        let alternatives = |count: usize| {
+            let names = (0..count).map(|n| format!("a{n}")).collect::<Vec<_>>();
+            format!("{{{}}}", names.join(","))
+        };
+        assert_eq!(prepared_lines(&alternatives(256)).len(), 256);
+        let error = prepare_pattern(&alternatives(257)).expect_err("257 expansions should fail");
+        assert!(error.to_string().contains("more than 256 patterns"));
+        // 256 * 3 = 768 with a trailing three-way group: rejected before
         // materializing.
         let error = prepare_pattern(&format!("{}{{x,y,z}}", groups(8)))
             .expect_err("768 expansions should fail");
@@ -1517,8 +1572,7 @@ mod tests {
         const RECURSIVE: &str = "a run of `*` that Git reads as matching across directories \
                                  must be exactly `**` as a whole path segment";
         const BACKSLASH_RUN: &str = "a run of two or more `*` next to `\\` is not supported";
-        const ESCAPED_SLASH: &str = "a final `/` directly after `\\` is not supported; Git reads \
-                                     it as a dangling `\\` that matches nothing";
+        const ESCAPED_SLASH: &str = "a final `/` directly after `\\` is not supported";
         const DOUBLE_SLASH: &str = "a pattern ending in `//` matches nothing; remove the extra `/`";
         const SLASH_ONLY: &str = "a pattern made only of `/` matches nothing";
         let rejected = [

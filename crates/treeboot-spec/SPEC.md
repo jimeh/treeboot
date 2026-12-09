@@ -1919,13 +1919,15 @@ Patterns use gitignore-style syntax, including `*`, `?`, `**`, bracket
 expressions, trailing slash directory matches, comments, escaped metacharacters,
 and `!` negation, plus brace groups, a treeboot extension described under
 [Brace groups](#brace-groups). Apart from brace groups, an accepted pattern
-matches a path exactly when Git matches that path with the same pattern as a
-`.gitignore` line; pattern forms that glob implementations commonly read
-differently from Git are validation errors. Later matching patterns override
-earlier matching patterns. A path matched by a non-negated pattern is ignored. A
-path matched by a later negated pattern is re-included. Because operation-local
-`ignore` patterns come after `default_ignore`, an operation-local `!` pattern
-can re-include a path ignored by the top-level defaults.
+matches a path exactly when Git 2.43 matches that path with the same pattern as
+a `.gitignore` line; pattern forms that glob implementations commonly read
+differently from Git are validation errors. This compatibility reference does
+not change the Git version treeboot requires to run. Later matching patterns
+override earlier matching patterns. A path matched by a non-negated pattern is
+ignored. A path matched by a later negated pattern is re-included. Because
+operation-local `ignore` patterns come after `default_ignore`, an
+operation-local `!` pattern can re-include a path ignored by the top-level
+defaults.
 
 Unescaped trailing spaces are removed from a pattern, as in Git, while a
 trailing tab or any other trailing whitespace character stays part of the
@@ -1937,6 +1939,14 @@ trailing carriage return, written `"guard\r"` in TOML, also stays part of the
 pattern, although Git strips one from the end of a `.gitignore` line. A pattern
 that is only `!` has nothing after the negation marker and matches nothing, so
 `["*", "!"]` still ignores every path.
+
+After removing trailing spaces and a leading `!`, a pattern that contains a `/`
+other than a final directory-only `/` matches paths relative to the operation
+source from their start: `x/a` matches `x/a` but not `deep/x/a`, and `/a`
+matches `a` but not `deep/a`. Every such `/` counts, including an escaped `\/`
+and a `/` inside a bracket expression: `x\/a` matches `x/a` but not `deep/x/a`,
+and `[a/]b` matches `ab` but not `deep/ab`. A pattern without such a `/`, as in
+`*.log` or `cache/`, matches a name at any depth.
 
 Matching is case-sensitive on every platform, whatever Git's `core.ignoreCase`
 setting says: `*.log` does not match `APP.LOG`. Matching compares the bytes of
@@ -2065,8 +2075,10 @@ The following pattern forms are also validation errors:
   path separator on Windows.
 - A final `/` directly after a `\` character, after removing trailing spaces, as
   in `x7\/`, `!x7\/`, or `x\\/`. Git removes a final `/` before it reads
-  escapes, so it reads `x7\/` as a directory-only `x7\` whose `\` escapes
-  nothing, and that pattern matches nothing.
+  escapes. After an odd number of `\`, as in `x7\/`, the last `\` escapes
+  nothing and Git matches nothing. After an even number, as in `x\\/`, Git
+  matches a directory named `x\`. Some glob implementations instead drop the `\`
+  before the `/` as an escape.
 - A pattern that ends in `//` after removing trailing spaces, as in `a//` or
   `**//`. Git matches nothing with such a pattern.
 - A pattern made only of `/` characters after removing trailing spaces and one

@@ -132,20 +132,21 @@ pub(crate) fn copy_should_reject_unsupported_path_patterns_before_side_effects()
     write_file(&repo.root_path().join(".env"), "TOKEN=1\n");
     write_file(&repo.root_path().join("shared/config"), "copy\n");
 
-    for (flag, pattern) in [
-        ("--ignore", "{a}"),
-        ("--ignore", "a**/b"),
-        ("--include", "x/a**"),
-        ("--include", "/"),
+    // The error must name each entry, except `/`, which other output contains.
+    for (flag, pattern, distinguishing) in [
+        ("--ignore", "{a}", true),
+        ("--ignore", "a**/b", true),
+        ("--include", "x/a**", true),
+        ("--include", "/", false),
     ] {
-        treeboot()
+        let assert = treeboot()
             .args(["copy", ".env", "shared", flag, pattern])
             .current_dir(repo.worktree_path())
             .assert()
-            .code(1)
-            .stderr(predicate::str::contains(format!(
-                "error parsing glob '{pattern}'"
-            )));
+            .code(1);
+        if distinguishing {
+            assert.stderr(predicate::str::contains(pattern));
+        }
 
         assert!(!repo.worktree_path().join(".env").exists(), "`{pattern}`");
         assert!(!repo.worktree_path().join("shared").exists(), "`{pattern}`");
