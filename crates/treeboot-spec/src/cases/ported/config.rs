@@ -353,13 +353,19 @@ pub(crate) fn config_command_yaml_shortcut_should_print_normalized_config() {
     let config = repo.worktree_path().join(".treeboot.toml");
     write_file(&config, "commands = [\"mise install\"]\n");
 
-    treeboot()
+    let yaml = treeboot()
         .args(["config", "--yaml"])
         .current_dir(repo.worktree_path())
         .assert()
         .success()
-        .stdout(predicate::str::contains("commands:"))
-        .stdout(predicate::str::contains("run: mise install"));
+        .get_output()
+        .stdout
+        .clone();
+    let yaml: serde_json::Value = yaml_serde::from_slice(&yaml).expect("config YAML should parse");
+    assert_eq!(
+        yaml["config"]["commands"][0]["command"]["run"],
+        "mise install"
+    );
 }
 
 pub(crate) fn config_command_text_format_should_print_normalized_config() {

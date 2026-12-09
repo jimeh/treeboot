@@ -26,13 +26,18 @@ pub(crate) fn check_should_validate_config_without_side_effects() {
 
     assert!(!repo.worktree_path().join(".env").exists());
 
-    treeboot()
+    let yaml = treeboot()
         .args(["check", "--format", "yaml"])
         .current_dir(repo.worktree_path())
         .assert()
         .success()
         .stderr(predicate::str::is_empty())
-        .stdout(predicate::str::contains("action:"));
+        .get_output()
+        .stdout
+        .clone();
+    let yaml: serde_json::Value = yaml_serde::from_slice(&yaml).expect("check YAML should parse");
+    assert_json_object_keys(&yaml, &["action", "context", "warnings"]);
+    assert_eq!(yaml["action"]["kind"], "config");
 }
 
 pub(crate) fn check_should_support_json_yaml_and_text_formats() {
@@ -58,13 +63,17 @@ pub(crate) fn check_should_support_json_yaml_and_text_formats() {
     assert_eq!(json["action"]["kind"], "config");
     assert!(json["action"]["path"].is_string());
 
-    treeboot()
+    let yaml = treeboot()
         .args(["check", "--yaml"])
         .current_dir(repo.worktree_path())
         .assert()
         .success()
         .stderr(predicate::str::is_empty())
-        .stdout(predicate::str::contains("kind: config"));
+        .get_output()
+        .stdout
+        .clone();
+    let yaml: serde_json::Value = yaml_serde::from_slice(&yaml).expect("check YAML should parse");
+    assert_eq!(yaml, json);
 
     treeboot()
         .args(["check", "--format", "text"])
@@ -738,13 +747,23 @@ pub(crate) fn check_yaml_should_carry_zero_match_include_warnings() {
         r#"copy = [{ source = "shared", include = ["docs/**"] }]"#,
     );
 
-    treeboot()
+    let yaml = treeboot()
         .args(["check", "--yaml"])
         .current_dir(repo.worktree_path())
         .assert()
         .success()
-        .stdout(predicate::str::contains("warnings:"))
-        .stdout(predicate::str::contains(
-            "include patterns match no source paths for copy shared -> shared",
-        ));
+        .get_output()
+        .stdout
+        .clone();
+    let yaml: serde_json::Value = yaml_serde::from_slice(&yaml).expect("check YAML should parse");
+    let warnings = yaml["warnings"]
+        .as_array()
+        .expect("warnings should be an array");
+    assert_eq!(warnings.len(), 1);
+    assert!(
+        warnings[0]
+            .as_str()
+            .expect("warning should be a string")
+            .contains("include patterns match no source paths for copy shared -> shared")
+    );
 }
