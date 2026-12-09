@@ -2295,6 +2295,16 @@ files = [{ operation = "sync", source = "shared", include = ["docs/**"], delete 
     }
 
     #[test]
+    fn parse_config_should_report_inert_include_entries_before_other_invalid_entries() {
+        // `x[z-a]` is invalid too, but the inert-entry check covers the whole
+        // list during parsing, before any pattern is compiled.
+        assert_parse_error_contains(
+            "copy = [{ source = \"shared\", include = [\"x[z-a]\", \"!docs\"] }]\n",
+            "include pattern `!docs` uses `!` negation",
+        );
+    }
+
+    #[test]
     fn parse_config_should_accept_escaped_include_prefixes() {
         let config =
             parse(r#"copy = [{ source = "shared", include = ['\!literal', '\#literal'] }]"#);

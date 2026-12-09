@@ -359,6 +359,40 @@ pub(crate) fn canonical_path(path: &Path) -> PathBuf {
     dunce::canonicalize(path).expect("path should canonicalize")
 }
 
+/// Asserts that `diagnostic` names each of `labels` as a distinct word outside
+/// the fixture `paths`.
+///
+/// Fixture paths live under the host's temporary directory, whose name can
+/// contain any word, such as `bootstrap`, so every spelling of each path is
+/// removed first. Words are maximal runs of ASCII alphanumerics, `_`, and `-`,
+/// so `ignore` matches neither `default_ignore` nor `--ignore`.
+pub(crate) fn assert_diagnostic_names(diagnostic: &str, paths: &[&Path], labels: &[&str]) {
+    let mut spellings = Vec::new();
+    for path in paths {
+        for spelling in [path.to_path_buf(), canonical_path(path)] {
+            let display = spelling.display().to_string();
+            let escaped = format!("{display:?}");
+            spellings.push(escaped.trim_matches('"').to_owned());
+            spellings.push(display);
+        }
+    }
+    spellings.sort_by_key(|spelling| std::cmp::Reverse(spelling.len()));
+
+    let mut remaining = diagnostic.to_owned();
+    for spelling in spellings.iter().filter(|spelling| !spelling.is_empty()) {
+        remaining = remaining.replace(spelling.as_str(), "");
+    }
+    let words = remaining
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .collect::<Vec<_>>();
+    for label in labels {
+        assert!(
+            words.contains(label),
+            "diagnostic should name `{label}` outside fixture paths: {diagnostic}"
+        );
+    }
+}
+
 pub(crate) fn display_path(path: &str) -> String {
     path.split('/').collect::<PathBuf>().display().to_string()
 }

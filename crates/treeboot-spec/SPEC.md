@@ -2106,14 +2106,16 @@ bootstrap-labelled warning in `config`. Teardown validation does not check
 A pattern error identifies the failing entry as written and the list it came
 from: `default_ignore`, the operation's `ignore` or `include` field, or the
 manual `--ignore` or `--include` flags. When several entries of one list are
-invalid, the error names the first of them in list order. Because
-`default_ignore` is checked on its own first, an error in an operation's
-effective ignore list names an operation-local entry. An implementation may fail
-to compile a list even though each entry is otherwise valid, for example when
-one entry, or the combined patterns of several entries, exceed a size limit of
-its glob compiler. Such a limit is implementation-defined. The error then names
-the entry whose addition makes the list fail to compile, and its list, and is
-reported before any side effects like any other pattern error.
+invalid, the error names the first of them in list order, except that `!`,
+blank, and `#` include entries take precedence as described under
+[Path include rules](#path-include-rules). Because `default_ignore` is checked
+on its own first, an error in an operation's effective ignore list names an
+operation-local entry. An implementation may fail to compile a list even though
+each entry is otherwise valid, for example when one entry, or the combined
+patterns of several entries, exceed a size limit of its glob compiler. Such a
+limit is implementation-defined. The error then names the entry whose addition
+makes the list fail to compile, and its list, and is reported before any side
+effects like any other pattern error.
 
 Normalized file operations expose the effective merged ignore list in their
 `ignore` field. Normalized config output also preserves `default_ignore` as a
@@ -2226,6 +2228,12 @@ patterns, an include pattern that cannot be parsed as a glob, or that uses a
 rejected pattern construct, is a file operation validation error. Because inert
 entries, including entries made only of `/`, are rejected, a non-empty include
 list always filters.
+
+The `!`, blank, and `#` checks run over a whole include list before any of its
+entries is checked against the other pattern rules, so an error names the first
+such entry even when an earlier entry is invalid in another way. In a
+declarative config file, such an entry fails config loading, like other
+declaration-shape errors, rather than bootstrap validation.
 
 A directory that matches an include pattern includes its whole subtree, subject
 to ignore rules. A directory that matches no include pattern is still traversed

@@ -2,8 +2,8 @@ use predicates::prelude::*;
 use tempfile::TempDir;
 
 use crate::cases::support::{
-    canonical_path, display_path, git_repo, git_worktree, symlink_dir, symlink_file,
-    toml_string_path, treeboot, write_file,
+    assert_diagnostic_names, canonical_path, display_path, git_repo, git_worktree, symlink_dir,
+    symlink_file, toml_string_path, treeboot, write_file,
 };
 
 #[cfg(target_os = "linux")]
@@ -319,13 +319,17 @@ pub(crate) fn run_should_reject_invalid_default_ignore_before_commands() {
         "default_ignore = ['***/b']\ncommands = ['echo ran > bootstrap-marker']\n",
     );
 
-    treeboot()
+    let assert = treeboot()
         .arg("run")
         .current_dir(repo.worktree_path())
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("default_ignore"))
         .stderr(predicate::str::contains("***/b"));
+    assert_diagnostic_names(
+        &String::from_utf8_lossy(&assert.get_output().stderr),
+        &[repo.root_path(), repo.worktree_path()],
+        &["default_ignore"],
+    );
 
     assert!(!marker.exists());
 }
@@ -337,14 +341,18 @@ pub(crate) fn plan_should_reject_invalid_default_ignore() {
         "default_ignore = ['{a,b']\n",
     );
 
-    treeboot()
+    let assert = treeboot()
         .args(["plan", "--json"])
         .current_dir(repo.worktree_path())
         .assert()
         .code(1)
         .stdout(predicate::str::is_empty())
-        .stderr(predicate::str::contains("default_ignore"))
         .stderr(predicate::str::contains("{a,b"));
+    assert_diagnostic_names(
+        &String::from_utf8_lossy(&assert.get_output().stderr),
+        &[repo.root_path(), repo.worktree_path()],
+        &["default_ignore"],
+    );
 }
 
 pub(crate) fn run_duplicate_file_targets_should_exit_with_config_error() {

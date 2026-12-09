@@ -3,7 +3,8 @@ use std::ffi::OsStr;
 use predicates::prelude::*;
 
 use crate::cases::support::{
-    canonical_path, display_path, git_repo, git_worktree, symlink_file, treeboot, write_file,
+    assert_diagnostic_names, canonical_path, display_path, git_repo, git_worktree, symlink_file,
+    treeboot, write_file,
 };
 
 #[cfg(unix)]
@@ -164,13 +165,17 @@ pub(crate) fn copy_and_sync_should_reject_invalid_config_default_ignore_before_s
     );
 
     for command in ["copy", "sync"] {
-        treeboot()
+        let assert = treeboot()
             .args([command, "shared"])
             .current_dir(repo.worktree_path())
             .assert()
             .code(1)
-            .stderr(predicate::str::contains("default_ignore"))
             .stderr(predicate::str::contains("***/b"));
+        assert_diagnostic_names(
+            &String::from_utf8_lossy(&assert.get_output().stderr),
+            &[repo.root_path(), repo.worktree_path()],
+            &["default_ignore"],
+        );
 
         assert!(!repo.worktree_path().join("shared").exists(), "{command}");
     }
@@ -204,13 +209,17 @@ pub(crate) fn copy_should_name_cli_pattern_flags_in_errors() {
         ("--include", "{a,b"),
         ("--include", "!docs"),
     ] {
-        treeboot()
+        let assert = treeboot()
             .args(["copy", "shared", flag, pattern])
             .current_dir(repo.worktree_path())
             .assert()
             .code(1)
-            .stderr(predicate::str::contains(flag))
             .stderr(predicate::str::contains(pattern));
+        assert_diagnostic_names(
+            &String::from_utf8_lossy(&assert.get_output().stderr),
+            &[repo.root_path(), repo.worktree_path()],
+            &[flag],
+        );
 
         assert!(!repo.worktree_path().join("shared").exists(), "{flag}");
     }

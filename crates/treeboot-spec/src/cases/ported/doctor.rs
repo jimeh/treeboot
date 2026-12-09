@@ -1,8 +1,8 @@
 use predicates::prelude::*;
 
 use crate::cases::support::{
-    assert_context_shape, assert_json_object_keys, git_repo, git_worktree, parse_json, treeboot,
-    write_file,
+    assert_context_shape, assert_diagnostic_names, assert_json_object_keys, git_repo, git_worktree,
+    parse_json, treeboot, write_file,
 };
 
 #[cfg(unix)]
@@ -316,13 +316,21 @@ pub(crate) fn doctor_should_report_invalid_default_ignore_as_bootstrap_failure()
     let json = parse_json(json, "doctor");
     assert_doctor_report_shape(&json);
     assert_eq!(json["fatal"], true);
-    assert!(has_diagnostic(
-        &json,
-        "config_validation",
-        "error",
-        "default_ignore"
-    ));
     assert!(has_diagnostic(&json, "config_validation", "error", "***/b"));
+    let message = json["diagnostics"]
+        .as_array()
+        .expect("diagnostics should be an array")
+        .iter()
+        .find(|diagnostic| {
+            diagnostic["name"] == "config_validation" && diagnostic["status"] == "error"
+        })
+        .and_then(|diagnostic| diagnostic["message"].as_str())
+        .expect("config validation should report an error message");
+    assert_diagnostic_names(
+        message,
+        &[repo.root_path(), repo.worktree_path()],
+        &["default_ignore"],
+    );
     assert!(has_diagnostic(&json, "teardown_validation", "ok", ""));
 }
 
