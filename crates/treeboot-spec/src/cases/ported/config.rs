@@ -668,6 +668,34 @@ copy = [
         .stderr(predicate::str::contains("duplicate configured target"));
 }
 
+pub(crate) fn config_command_json_should_warn_for_invalid_default_ignore() {
+    let repo = git_worktree();
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        "default_ignore = ['***/b']\n",
+    );
+
+    let output = treeboot()
+        .args(["config", "--json"])
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "treeboot: warning: bootstrap validation would fail:",
+        ))
+        .stderr(predicate::str::contains("default_ignore"))
+        .stderr(predicate::str::contains("***/b"))
+        .get_output()
+        .stdout
+        .clone();
+
+    let json = parse_json(output, "config");
+    assert_eq!(
+        json["config"]["default_ignore"],
+        serde_json::json!(["***/b"])
+    );
+}
+
 pub(crate) fn config_command_should_warn_when_config_strict_would_fail() {
     let repo = git_worktree();
     let config = repo.worktree_path().join(".treeboot.toml");

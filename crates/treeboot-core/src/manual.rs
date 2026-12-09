@@ -7,10 +7,11 @@ use crate::config::{
     build_file_operation, effective_ignore_patterns, normalize_file_operation_settings,
 };
 use crate::context;
+use crate::validation::validate_default_ignore;
 use crate::{
-    ActionPlan, EnvironmentInput, Error, ExecuteOptions, Executor, FileOperation,
-    FileOperationKind, MetadataField, OutputEvent, PlanOrigin, Reporter, Result, RuntimePolicy,
-    SourceSpan, SymlinkMode, SyncCompare, Worktree, WorktreeOptions,
+    ActionPlan, ConfigRuntimeOptions, EnvironmentInput, Error, ExecuteOptions, Executor,
+    FileOperation, FileOperationKind, MetadataField, OutputEvent, PlanOrigin, Reporter, Result,
+    RuntimePolicy, SourceSpan, SymlinkMode, SyncCompare, Worktree, WorktreeOptions,
 };
 
 /// Options for building manual file operation specs.
@@ -312,9 +313,17 @@ pub fn run_file_operation(
         });
     }
 
-    let config_options = Config::load_discovered(&context, None)?
-        .map(|loaded| loaded.config.options)
-        .unwrap_or_default();
+    let config_options = match Config::load_discovered(&context, None)? {
+        Some(loaded) => {
+            // Symlink never applies `default_ignore`, so only copy and sync
+            // validate it.
+            if operation != FileOperationKind::Symlink {
+                validate_default_ignore(&loaded.path, &loaded.config.options.default_ignore)?;
+            }
+            loaded.config.options
+        }
+        None => ConfigRuntimeOptions::default(),
+    };
     let plan_options = runtime_policy.resolve(&config_options);
     manual_options.ignore = effective_ignore_patterns(
         operation,

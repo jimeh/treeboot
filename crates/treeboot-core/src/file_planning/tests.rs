@@ -145,13 +145,14 @@ fn plan_file_operation_group_should_reject_invalid_ignore_pattern() {
     let error = plan_file_operation_group(&plan, &operation, FilePlanningOptions::default())
         .expect_err("invalid ignore pattern should fail planning");
 
-    assert!(matches!(
-        error,
-        Error::FileOperationInvalid {
-            operation: "copy",
-            ..
-        }
-    ));
+    let Error::FileOperationInvalid { operation, message } = error else {
+        panic!("expected an invalid file operation error, got {error:?}");
+    };
+    assert_eq!(operation, "copy");
+    assert_eq!(
+        message,
+        "invalid ignore pattern `{a,b`: unclosed brace group; escape a literal `{` as `\\{`"
+    );
 }
 
 fn action_targets(actions: &[FileAction]) -> Vec<String> {
@@ -314,7 +315,50 @@ fn include_should_reject_invalid_glob_patterns() {
     let error = plan_file_operation_group(&plan, &operation, FilePlanningOptions::default())
         .expect_err("invalid include pattern should fail planning");
 
-    assert!(error.to_string().contains("invalid include pattern"));
+    assert!(
+        error
+            .to_string()
+            .contains("invalid include pattern `{a,b`: unclosed brace group")
+    );
+}
+
+#[test]
+fn manual_plans_should_name_cli_flags_in_pattern_errors() {
+    let (root, worktree) = temp_workspace("manual-invalid-patterns");
+    fs::create_dir_all(root.join("shared")).expect("source dir should be created");
+    let base = operation(
+        FileOperationKind::Copy,
+        &root,
+        &worktree,
+        "shared",
+        "shared",
+    );
+    for (operation, expected) in [
+        (
+            base.clone()
+                .with_ignore(vec!["tmp".to_owned(), "x[z-a]".to_owned()]),
+            "invalid --ignore pattern `x[z-a]`: invalid range; 'z' > 'a'",
+        ),
+        (
+            base.with_include(vec!["{a,b".to_owned()]),
+            "invalid --include pattern `{a,b`: unclosed brace group",
+        ),
+    ] {
+        let plan = ActionPlan::from_parts_unchecked(
+            context(&root, &worktree),
+            PlanOrigin::Manual {
+                operation: FileOperationKind::Copy,
+            },
+            None,
+            vec![operation.clone()],
+            Vec::new(),
+        );
+
+        let error = plan_file_operation_group(&plan, &operation, FilePlanningOptions::default())
+            .expect_err("invalid manual pattern should fail planning");
+
+        assert!(error.to_string().contains(expected), "{error}");
+    }
 }
 
 #[test]

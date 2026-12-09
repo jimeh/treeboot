@@ -153,6 +153,66 @@ pub(crate) fn copy_should_reject_unsupported_path_patterns_before_side_effects()
     }
 }
 
+pub(crate) fn copy_and_sync_should_reject_invalid_config_default_ignore_before_side_effects() {
+    let repo = git_worktree();
+    std::fs::create_dir_all(repo.root_path().join("shared"))
+        .expect("source directory should be created");
+    write_file(&repo.root_path().join("shared/config"), "copy\n");
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        "default_ignore = ['***/b']\n",
+    );
+
+    for command in ["copy", "sync"] {
+        treeboot()
+            .args([command, "shared"])
+            .current_dir(repo.worktree_path())
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("default_ignore"))
+            .stderr(predicate::str::contains("***/b"));
+
+        assert!(!repo.worktree_path().join("shared").exists(), "{command}");
+    }
+
+    // Symlink never applies `default_ignore`, so it does not validate it.
+    treeboot()
+        .args(["symlink", "shared"])
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success();
+    assert!(
+        std::fs::symlink_metadata(repo.worktree_path().join("shared"))
+            .expect("symlink should exist")
+            .file_type()
+            .is_symlink()
+    );
+}
+
+pub(crate) fn copy_should_name_cli_pattern_flags_in_errors() {
+    let repo = git_worktree();
+    std::fs::create_dir_all(repo.root_path().join("shared"))
+        .expect("source directory should be created");
+    write_file(&repo.root_path().join("shared/config"), "copy\n");
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        "default_ignore = ['.DS_Store']\n",
+    );
+
+    for (flag, pattern) in [("--ignore", "***/b"), ("--include", "{a,b")] {
+        treeboot()
+            .args(["copy", "shared", flag, pattern])
+            .current_dir(repo.worktree_path())
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains(flag))
+            .stderr(predicate::str::contains(pattern))
+            .stderr(predicate::str::contains("default_ignore").not());
+
+        assert!(!repo.worktree_path().join("shared").exists(), "{flag}");
+    }
+}
+
 pub(crate) fn copy_should_apply_config_default_ignore() {
     let repo = git_worktree();
     std::fs::create_dir_all(repo.root_path().join("shared"))

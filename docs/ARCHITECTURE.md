@@ -316,8 +316,11 @@ Parsing/defaulting happens before path-boundary validation._
 2. `Config::load_discovered` returns a `LoadedConfig`.
 3. `Config::parse` parses raw TOML internally and returns normalized `Config`
    plus source spans.
-4. `ActionPlan::from_manifest` validates files and bootstrap commands.
-5. `TeardownPlan::from_manifest` independently validates teardown commands.
+4. `ActionPlan::from_manifest` validates top-level `default_ignore` as its own
+   pattern list, then files and bootstrap commands. The `default_ignore` check
+   runs even when the config has no copy or sync operation.
+5. `TeardownPlan::from_manifest` independently validates teardown commands and
+   does not check `default_ignore`.
 
 Both plans embed the same private `PlannedCommands` representation produced by
 one command planner. `ActionPlan`, `TeardownPlan`, and planned operation entries
@@ -335,16 +338,34 @@ precedence.
 ### Manual file path
 
 1. CLI converts subcommand args to `FileOperationOptions`.
-2. `FileOperation::from_manual_options` validates operation-specific options.
-3. Config is loaded for top-level runtime policy when present.
-4. Sources and target prefix become `FileOperation`s.
-5. `ActionPlan::from_file_operations` validates files.
-6. `Executor::execute_files` applies or dry-runs effects.
+2. Config is loaded for top-level runtime policy when present. For copy and
+   sync, its `default_ignore` is validated as its own pattern list with the
+   config path, then prepended to the `--ignore` patterns. Symlink neither reads
+   nor validates it.
+3. `FileOperation::from_manual_options` validates operation-specific options,
+   and sources and target prefix become `FileOperation`s.
+4. `ActionPlan::from_file_operations` validates files.
+5. `Executor::execute_files` applies or dry-runs effects.
 
 Config declarations, manual options, and public operation-specific constructors
 share one internal normalized file-operation builder. Each frontend supplies its
 own defaults and error attribution, then common path resolution, operation
 setting validation, and final assembly produce the `FileOperation`.
+
+### Pattern list errors
+
+`PathIgnoreRules::new` and `PathIncludeRules::new` compile a whole pattern list
+and return a crate-private `PatternListError` tagged with the failing entry as
+written. An entry rejected on its own is `InvalidEntry`. When every entry
+compiles alone but the glob compiler rejects the combined list, for example at
+its regex size limit, `path_filter.rs` binary-searches prefixes of whole entries
+and reports `BuildFailed` at the first entry whose addition makes the list fail.
+The search only runs on that failure path. `path_filter.rs` never learns which
+list it compiled: `validation.rs` names `default_ignore`, `ignore`, `include`,
+`--ignore`, or `--include` from the plan origin and adds the operation summary,
+and `file_planning.rs` does the same at execution time. Because `default_ignore`
+is validated first as its own list, errors in an operation's merged ignore list
+from parsed configs or the CLI land on an operation-local entry.
 
 ## Core internals: Module Dependency Graph
 
@@ -447,30 +468,30 @@ selects preview or execution after that boundary. Manual file commands load
 top-level config policy when present, skip configured commands, and reuse
 validation and file-operation execution._
 
-| Module               | Owns                                                                                                                                                                                                  | Does not own                                                                                                 |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `check.rs`           | Side-effect-free complete-config phase validation.                                                                                                                                                    | User-facing output formatting or execution.                                                                  |
-| `context.rs`         | Git-derived root/worktree/default branch and env aliases.                                                                                                                                             | Config parsing or side effects.                                                                              |
-| `config.rs`          | TOML parsing, defaulting, normalized config data.                                                                                                                                                     | Boundary validation or execution.                                                                            |
-| `doctor.rs`          | Diagnostic aggregation across discovery and validation.                                                                                                                                               | Fixing problems or applying effects.                                                                         |
-| `env.rs`             | Config-aware effective child environment inspection.                                                                                                                                                  | File operations, command execution, or identity algorithms.                                                  |
-| `plan.rs`            | Shared bootstrap discovery, validation, concrete file-action preparation, report projection, and structured-output path preflight.                                                                    | Choosing CLI output modes or mutating the filesystem.                                                        |
-| `run.rs`             | Bootstrap preview/execution dispatch and compatibility projection to `RunReport`.                                                                                                                     | Discovery, validation, concrete file planning, or CLI presentation.                                          |
-| `worktree.rs`        | Exact-target ID/slug inspection, candidate-local repository inventory ordering, stale filtering, and exact ID reverse lookup.                                                                         | Git mutation, config parsing details, or CLI presentation.                                                   |
-| `executor.rs`        | Sequencing validated bootstrap file and command execution.                                                                                                                                            | Teardown dispatch, validation, or CLI policy.                                                                |
-| `file_actions.rs`    | Concrete file action model, grouped operation actions, summary construction, and cross-action symlink warnings.                                                                                       | Filesystem traversal or mutation.                                                                            |
-| `file_operations.rs` | Operation-level preparation/execution facade, prepared-group ownership, apply options/report types, lifecycle events, and compatibility application sequencing.                                       | Concrete planning decisions, action mutation details, or low-level filesystem helper implementation.         |
-| `file_planning.rs`   | Planning concrete filesystem actions from validated file operations.                                                                                                                                  | Config semantics, CLI argument validation, action summary modeling, output lifecycle, or mutation execution. |
-| `file_execution.rs`  | Executing planned file-action groups and emitting compact/verbose file-operation output events.                                                                                                       | Planning filesystem actions or low-level filesystem helper implementation.                                   |
-| `file_system.rs`     | Low-level filesystem inspection, comparison, metadata, writable-parent, copy, symlink, delete helpers, and permission-denied ownership warnings for file planning and execution.                      | File-operation policy, action grouping, or output lifecycle.                                                 |
-| `path_filter.rs`     | Compiling and matching copy/sync include and ignore path rules, expanding brace groups, rejecting pattern syntax Git reads differently, include viability pruning, and include-oriented source scans. | Config parsing, validation policy, or filesystem mutation.                                                   |
-| `runtime.rs`         | Environment/config/CLI runtime policy precedence and conversion to validation options.                                                                                                                | Config parsing, Git discovery, or side effects.                                                              |
-| `validation.rs`      | Bootstrap and teardown plans, shared command planning, complete-config phase validation, path and environment boundary checks, and plan warnings.                                                     | Parsing or filesystem mutation.                                                                              |
-| `worktree_id.rs`     | Stable path-derived compact ID and readable slug derivation: recognizers, sanitization, SHA-256, Crockford encoding, and truncation.                                                                  | Config parsing, Git discovery, or CLI presentation.                                                          |
-| `commands.rs`        | Shared sequential bootstrap/teardown command spawning, execution-time cwd boundary enforcement, phase event selection, and dry-run output.                                                            | Parsing command config or deciding phase contents.                                                           |
-| `teardown.rs`        | Reporter-aware teardown preparation, no-op actions, and execution of validated teardown plans.                                                                                                        | Terminal confirmation, worktree removal, or bootstrap execution.                                             |
-| `metadata.rs`        | Embedded config schema, spec version, and version metadata helpers.                                                                                                                                   | Generating source files or reading runtime files.                                                            |
-| `output.rs`          | Structured output events and message formatting.                                                                                                                                                      | Choosing when events happen.                                                                                 |
+| Module               | Owns                                                                                                                                                                                                                                                     | Does not own                                                                                                 |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `check.rs`           | Side-effect-free complete-config phase validation.                                                                                                                                                                                                       | User-facing output formatting or execution.                                                                  |
+| `context.rs`         | Git-derived root/worktree/default branch and env aliases.                                                                                                                                                                                                | Config parsing or side effects.                                                                              |
+| `config.rs`          | TOML parsing, defaulting, normalized config data.                                                                                                                                                                                                        | Boundary validation or execution.                                                                            |
+| `doctor.rs`          | Diagnostic aggregation across discovery and validation.                                                                                                                                                                                                  | Fixing problems or applying effects.                                                                         |
+| `env.rs`             | Config-aware effective child environment inspection.                                                                                                                                                                                                     | File operations, command execution, or identity algorithms.                                                  |
+| `plan.rs`            | Shared bootstrap discovery, validation, concrete file-action preparation, report projection, and structured-output path preflight.                                                                                                                       | Choosing CLI output modes or mutating the filesystem.                                                        |
+| `run.rs`             | Bootstrap preview/execution dispatch and compatibility projection to `RunReport`.                                                                                                                                                                        | Discovery, validation, concrete file planning, or CLI presentation.                                          |
+| `worktree.rs`        | Exact-target ID/slug inspection, candidate-local repository inventory ordering, stale filtering, and exact ID reverse lookup.                                                                                                                            | Git mutation, config parsing details, or CLI presentation.                                                   |
+| `executor.rs`        | Sequencing validated bootstrap file and command execution.                                                                                                                                                                                               | Teardown dispatch, validation, or CLI policy.                                                                |
+| `file_actions.rs`    | Concrete file action model, grouped operation actions, summary construction, and cross-action symlink warnings.                                                                                                                                          | Filesystem traversal or mutation.                                                                            |
+| `file_operations.rs` | Operation-level preparation/execution facade, prepared-group ownership, apply options/report types, lifecycle events, and compatibility application sequencing.                                                                                          | Concrete planning decisions, action mutation details, or low-level filesystem helper implementation.         |
+| `file_planning.rs`   | Planning concrete filesystem actions from validated file operations.                                                                                                                                                                                     | Config semantics, CLI argument validation, action summary modeling, output lifecycle, or mutation execution. |
+| `file_execution.rs`  | Executing planned file-action groups and emitting compact/verbose file-operation output events.                                                                                                                                                          | Planning filesystem actions or low-level filesystem helper implementation.                                   |
+| `file_system.rs`     | Low-level filesystem inspection, comparison, metadata, writable-parent, copy, symlink, delete helpers, and permission-denied ownership warnings for file planning and execution.                                                                         | File-operation policy, action grouping, or output lifecycle.                                                 |
+| `path_filter.rs`     | Compiling and matching copy/sync include and ignore path rules, expanding brace groups, rejecting pattern syntax Git reads differently, attributing compile failures to the failing entry, include viability pruning, and include-oriented source scans. | Config parsing, validation policy, naming the list or operation in errors, or filesystem mutation.           |
+| `runtime.rs`         | Environment/config/CLI runtime policy precedence and conversion to validation options.                                                                                                                                                                   | Config parsing, Git discovery, or side effects.                                                              |
+| `validation.rs`      | Bootstrap and teardown plans, shared command planning, complete-config phase validation, `default_ignore` validation, pattern-list error labels, path and environment boundary checks, and plan warnings.                                                | Parsing or filesystem mutation.                                                                              |
+| `worktree_id.rs`     | Stable path-derived compact ID and readable slug derivation: recognizers, sanitization, SHA-256, Crockford encoding, and truncation.                                                                                                                     | Config parsing, Git discovery, or CLI presentation.                                                          |
+| `commands.rs`        | Shared sequential bootstrap/teardown command spawning, execution-time cwd boundary enforcement, phase event selection, and dry-run output.                                                                                                               | Parsing command config or deciding phase contents.                                                           |
+| `teardown.rs`        | Reporter-aware teardown preparation, no-op actions, and execution of validated teardown plans.                                                                                                                                                           | Terminal confirmation, worktree removal, or bootstrap execution.                                             |
+| `metadata.rs`        | Embedded config schema, spec version, and version metadata helpers.                                                                                                                                                                                      | Generating source files or reading runtime files.                                                            |
+| `output.rs`          | Structured output events and message formatting.                                                                                                                                                                                                         | Choosing when events happen.                                                                                 |
 
 ## Filesystem effects: File Operation Engine
 

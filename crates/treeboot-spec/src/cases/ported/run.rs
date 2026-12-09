@@ -311,6 +311,42 @@ pub(crate) fn run_invalid_config_should_exit_with_config_error() {
         .stderr(predicate::str::contains("mutually exclusive"));
 }
 
+pub(crate) fn run_should_reject_invalid_default_ignore_before_commands() {
+    let repo = git_worktree();
+    let marker = repo.worktree_path().join("bootstrap-marker");
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        "default_ignore = ['***/b']\ncommands = ['echo ran > bootstrap-marker']\n",
+    );
+
+    treeboot()
+        .arg("run")
+        .current_dir(repo.worktree_path())
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("default_ignore"))
+        .stderr(predicate::str::contains("***/b"));
+
+    assert!(!marker.exists());
+}
+
+pub(crate) fn plan_should_reject_invalid_default_ignore() {
+    let repo = git_worktree();
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        "default_ignore = ['{a,b']\n",
+    );
+
+    treeboot()
+        .args(["plan", "--json"])
+        .current_dir(repo.worktree_path())
+        .assert()
+        .code(1)
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::contains("default_ignore"))
+        .stderr(predicate::str::contains("{a,b"));
+}
+
 pub(crate) fn run_duplicate_file_targets_should_exit_with_config_error() {
     let repo = git_worktree();
     let config = repo.worktree_path().join(".treeboot.toml");

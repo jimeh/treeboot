@@ -180,7 +180,48 @@ copy = ["shared"]
         .current_dir(repo.worktree_path())
         .assert()
         .failure()
-        .stderr(predicate::str::contains("invalid ignore pattern"));
+        .stderr(predicate::str::contains("default_ignore"))
+        .stderr(predicate::str::contains("{a,b"));
+}
+
+pub(crate) fn check_should_fail_for_invalid_default_ignore_without_file_operations() {
+    let repo = git_worktree();
+    let config = repo.worktree_path().join(".treeboot.toml");
+    for (value, shown) in [
+        ("'***/b'", "***/b"),
+        (r"'x7\/'", r"x7\/"),
+        ("'{a,b'", "{a,b"),
+        ("'x[z-a]'", "x[z-a]"),
+    ] {
+        write_file(
+            &config,
+            &format!("default_ignore = ['.DS_Store', {value}]\ncommands = ['echo ok']\n"),
+        );
+
+        treeboot()
+            .arg("check")
+            .current_dir(repo.worktree_path())
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("default_ignore"))
+            .stderr(predicate::str::contains(shown));
+    }
+}
+
+pub(crate) fn check_should_accept_valid_default_ignore_without_file_operations() {
+    let repo = git_worktree();
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        r##"default_ignore = [".DS_Store", "*.{log,tmp}", "!keep.log", "# comment"]"##,
+    );
+
+    treeboot()
+        .arg("check")
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success()
+        .stderr(predicate::str::is_empty())
+        .stdout("treeboot: check ok\n");
 }
 
 pub(crate) fn check_should_fail_for_unsupported_path_patterns() {
@@ -237,10 +278,24 @@ pub(crate) fn check_should_fail_for_unsupported_path_patterns() {
     ];
 
     for (value, shown) in patterns {
-        for contents in [
-            format!("copy = [{{ source = \"shared\", ignore = [{value}] }}]"),
-            format!("default_ignore = [{value}]\ncopy = [\"shared\"]"),
-            format!("copy = [{{ source = \"shared\", include = [{value}] }}]"),
+        // Each row also names the list the entry came from; operation-local
+        // `ignore` errors must not be attributed to `default_ignore`.
+        for (contents, list, from_default) in [
+            (
+                format!("copy = [{{ source = \"shared\", ignore = [{value}] }}]"),
+                "ignore",
+                false,
+            ),
+            (
+                format!("default_ignore = [{value}]\ncopy = [\"shared\"]"),
+                "default_ignore",
+                true,
+            ),
+            (
+                format!("copy = [{{ source = \"shared\", include = [{value}] }}]"),
+                "include",
+                false,
+            ),
         ] {
             write_file(&config, &contents);
 
@@ -248,7 +303,13 @@ pub(crate) fn check_should_fail_for_unsupported_path_patterns() {
                 .arg("check")
                 .current_dir(repo.worktree_path())
                 .assert()
-                .code(1);
+                .code(1)
+                .stderr(predicate::str::contains(list));
+            let assert = if from_default {
+                assert
+            } else {
+                assert.stderr(predicate::str::contains("default_ignore").not())
+            };
             if let Some(shown) = shown {
                 assert.stderr(predicate::str::contains(shown));
             }

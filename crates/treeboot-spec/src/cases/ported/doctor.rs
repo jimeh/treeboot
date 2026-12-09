@@ -296,6 +296,36 @@ pub(crate) fn doctor_should_apply_environment_strict_to_config_validation() {
     ));
 }
 
+pub(crate) fn doctor_should_report_invalid_default_ignore_as_bootstrap_failure() {
+    let repo = git_worktree();
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        "default_ignore = ['***/b']\n",
+    );
+
+    let json = treeboot()
+        .args(["doctor", "--json"])
+        .current_dir(repo.worktree_path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("doctor found fatal issues"))
+        .get_output()
+        .stdout
+        .clone();
+
+    let json = parse_json(json, "doctor");
+    assert_doctor_report_shape(&json);
+    assert_eq!(json["fatal"], true);
+    assert!(has_diagnostic(
+        &json,
+        "config_validation",
+        "error",
+        "default_ignore"
+    ));
+    assert!(has_diagnostic(&json, "config_validation", "error", "***/b"));
+    assert!(has_diagnostic(&json, "teardown_validation", "ok", ""));
+}
+
 pub(crate) fn doctor_should_report_teardown_validation_errors_separately() {
     let repo = git_worktree();
     write_file(
