@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.17.0](https://github.com/jimeh/treeboot/compare/v0.16.0...v0.17.0) (2026-12-10)
+
+
+### Features
+
+* match Git's bracket expression rules in copy and sync path patterns, and update Rust dependencies ([#165](https://github.com/jimeh/treeboot/issues/165)) ([10ffe80](https://github.com/jimeh/treeboot/commit/10ffe8058aeef529d30e1e079d8ce49d6b637ff7))
+* settle copy and sync path pattern differences from Git ([#171](https://github.com/jimeh/treeboot/issues/171)) ([88bb98c](https://github.com/jimeh/treeboot/commit/88bb98c0fc7f19b7116b6ba6e2999bbb99b3e264))
+* validate default_ignore without file operations and name the failing pattern entry ([#174](https://github.com/jimeh/treeboot/issues/174)) ([3ff0da9](https://github.com/jimeh/treeboot/commit/3ff0da952faec252a11a27e3fc8417a1b1022525))
+
+
+### Bug Fixes
+
+* **ci:** pin mise in CI, fix the audit, msrv, and PR title checks, and update dev tooling ([#166](https://github.com/jimeh/treeboot/issues/166)) ([8b9e972](https://github.com/jimeh/treeboot/commit/8b9e972d5ed2a8ec0e5b752d684d45fa5e822237))
+
 ## [0.16.0](https://github.com/jimeh/treeboot/compare/v0.15.0...v0.16.0) (2026-08-30)
 
 
