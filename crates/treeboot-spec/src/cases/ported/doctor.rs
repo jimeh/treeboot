@@ -24,7 +24,12 @@ pub(crate) fn assert_doctor_report_shape(json: &serde_json::Value) {
     for diagnostic in diagnostics {
         assert_json_object_keys(diagnostic, &["message", "name", "status"]);
         assert!(diagnostic["name"].is_string());
-        assert!(diagnostic["message"].is_string());
+        assert!(
+            diagnostic["message"]
+                .as_str()
+                .is_some_and(|message| !message.trim().is_empty()),
+            "diagnostic message should be a non-empty string"
+        );
         assert!(
             matches!(
                 diagnostic["status"].as_str(),
@@ -54,20 +59,37 @@ pub(crate) fn has_diagnostic(
         })
 }
 
+/// Asserts that a doctor text report names every diagnostic in a structured
+/// report for the same state. The spec fixes diagnostic names but not the text
+/// layout or message wording.
+fn assert_text_names_diagnostics(text: &[u8], report: &serde_json::Value) {
+    let text = std::str::from_utf8(text).expect("doctor text should be UTF-8");
+    for diagnostic in report["diagnostics"]
+        .as_array()
+        .expect("diagnostics should be an array")
+    {
+        let name = diagnostic["name"]
+            .as_str()
+            .expect("diagnostic name should be a string");
+        assert!(
+            text.contains(name),
+            "doctor text should name the {name} diagnostic:\n{text}"
+        );
+    }
+}
+
 pub(crate) fn doctor_should_report_diagnostics_as_text_json_and_yaml() {
     let repo = git_worktree();
 
-    treeboot()
+    let text = treeboot()
         .arg("doctor")
         .current_dir(repo.worktree_path())
         .assert()
         .success()
         .stderr(predicate::str::is_empty())
-        .stdout(predicate::str::contains("treeboot: doctor"))
-        .stdout(predicate::str::contains("ok: worktree"))
-        .stdout(predicate::str::contains(
-            "warning: config: no config detected",
-        ));
+        .get_output()
+        .stdout
+        .clone();
 
     let json = treeboot()
         .args(["doctor", "--json"])
@@ -81,6 +103,7 @@ pub(crate) fn doctor_should_report_diagnostics_as_text_json_and_yaml() {
     let json = parse_json(json, "doctor");
     assert_doctor_report_shape(&json);
     assert_eq!(json["fatal"], false);
+    assert_text_names_diagnostics(&text, &json);
 
     let yaml = treeboot()
         .args(["doctor", "--format", "yaml"])
@@ -364,13 +387,15 @@ pub(crate) fn doctor_should_report_teardown_validation_errors_separately() {
 pub(crate) fn doctor_should_support_text_format_and_yaml_shortcut() {
     let repo = git_worktree();
 
-    treeboot()
+    let text = treeboot()
         .args(["doctor", "--format", "text"])
         .current_dir(repo.worktree_path())
         .assert()
         .success()
         .stderr(predicate::str::is_empty())
-        .stdout(predicate::str::contains("treeboot: doctor"));
+        .get_output()
+        .stdout
+        .clone();
 
     let yaml = treeboot()
         .args(["doctor", "--yaml"])
@@ -383,6 +408,7 @@ pub(crate) fn doctor_should_support_text_format_and_yaml_shortcut() {
         .clone();
     let yaml: serde_json::Value = yaml_serde::from_slice(&yaml).expect("doctor YAML should parse");
     assert_doctor_report_shape(&yaml);
+    assert_text_names_diagnostics(&text, &yaml);
 }
 
 pub(crate) fn doctor_should_warn_when_default_branch_is_unknown() {
@@ -408,21 +434,20 @@ pub(crate) fn doctor_should_warn_when_default_branch_is_unknown() {
             .expect("diagnostics should be an array")
             .iter()
             .any(|diagnostic| {
-                diagnostic["name"] == "default_branch"
-                    && diagnostic["status"] == "warning"
-                    && diagnostic["message"] == "default branch unknown"
+                diagnostic["name"] == "default_branch" && diagnostic["status"] == "warning"
             })
     );
 
-    treeboot()
+    let text = treeboot()
         .arg("doctor")
         .current_dir(repo.path())
         .assert()
         .success()
         .stderr(predicate::str::is_empty())
-        .stdout(predicate::str::contains(
-            "warning: default_branch: default branch unknown",
-        ));
+        .get_output()
+        .stdout
+        .clone();
+    assert_text_names_diagnostics(&text, &json);
 }
 
 pub(crate) fn doctor_should_exit_nonzero_for_invalid_config_after_printing_report() {
@@ -460,14 +485,27 @@ pub(crate) fn doctor_text_should_report_fatal_config_diagnostics() {
         "invalid toml = [\n",
     );
 
-    treeboot()
+    let text = treeboot()
         .arg("doctor")
         .current_dir(repo.worktree_path())
         .assert()
         .failure()
         .stderr(predicate::str::contains("doctor found fatal issues"))
-        .stdout(predicate::str::contains("treeboot: doctor"))
-        .stdout(predicate::str::contains("error: config:"));
+        .get_output()
+        .stdout
+        .clone();
+
+    let json = treeboot()
+        .args(["doctor", "--json"])
+        .current_dir(repo.worktree_path())
+        .assert()
+        .failure()
+        .get_output()
+        .stdout
+        .clone();
+    let json = parse_json(json, "doctor");
+    assert_eq!(json["fatal"], true);
+    assert_text_names_diagnostics(&text, &json);
 }
 
 pub(crate) fn doctor_should_report_invalid_env_override_as_fatal() {
@@ -616,10 +654,12 @@ pub(crate) fn doctor_config_option_should_ignore_legacy_script_and_validate_requ
         .assert()
         .success()
         .stderr(predicate::str::is_empty())
-        .stdout(predicate::str::contains("ok: config: config is valid:"))
-        .stdout(predicate::str::contains(
-            "ok: teardown_validation: teardown config is valid",
-        ));
+        .stdout(predicate::function(|stdout: &str| {
+            stdout.lines().any(|line| {
+                line.split_once("config is valid:")
+                    .is_some_and(|(_, path)| path.contains("custom.treeboot.toml"))
+            })
+        }));
 
     assert!(!marker.exists());
 }
