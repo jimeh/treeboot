@@ -14,7 +14,7 @@ use crate::OutputEvent;
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 #[cfg(windows)]
-use std::os::windows::fs::FileTypeExt;
+use std::os::windows::fs::{FileTypeExt, OpenOptionsExt};
 
 /// Identifies which side of a checksum comparison produced a read error so the
 /// caller can attribute it to the right path.
@@ -653,24 +653,35 @@ fn apply_file_times(
     if let Ok(modified) = metadata.modified() {
         times = times.set_modified(modified);
     }
-    File::open(target_path)
+    set_file_times(target_path, times).map_err(|source| Error::FileOperationIo {
+        operation: operation.as_str(),
+        path: target_path.to_path_buf(),
+        source,
+    })
+}
+
+#[cfg(windows)]
+fn set_file_times(path: &Path, times: FileTimes) -> io::Result<()> {
+    // Unlike write access, Windows grants this on a read-only file.
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+
+    File::options()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .open(path)?
+        .set_times(times)
+}
+
+#[cfg(not(windows))]
+fn set_file_times(path: &Path, times: FileTimes) -> io::Result<()> {
+    File::open(path)
         .and_then(|file| file.set_times(times))
-        .or_else(|source| {
-            if source.kind() == std::io::ErrorKind::PermissionDenied {
-                File::options()
-                    .write(true)
-                    .open(target_path)
-                    .and_then(|file| file.set_times(times))
+        .or_else(|error| {
+            if error.kind() == io::ErrorKind::PermissionDenied {
+                File::options().write(true).open(path)?.set_times(times)
             } else {
-                Err(source)
+                Err(error)
             }
         })
-        .map_err(|source| Error::FileOperationIo {
-            operation: operation.as_str(),
-            path: target_path.to_path_buf(),
-            source,
-        })?;
-    Ok(())
 }
 
 #[cfg(unix)]
@@ -829,7 +840,7 @@ pub(crate) fn ensure_preserved_source_symlink_safe(
 
     let (current_link_target, current_final_target, current_target_is_dir) =
         preserved_source_link(plan, operation, source_path, target_path)?;
-    if current_link_target != link_target
+    if current_link_target.as_os_str() != link_target.as_os_str()
         || current_final_target != final_target
         || current_target_is_dir != target_is_dir
     {
@@ -997,10 +1008,23 @@ pub(crate) fn preserved_source_link(
             plan.context().worktree_path.join(relative)
         });
     let target_parent = target_path.parent().unwrap_or_else(|| Path::new("."));
-    let link_target =
-        relative_path(target_parent, &final_target).unwrap_or_else(|| raw_target.clone());
+    let link_target = match relative_path(target_parent, &final_target) {
+        Some(relative) if !has_same_steps(&relative, &raw_target) => relative,
+        _ => raw_target,
+    };
 
     Ok((link_target, final_target, target_is_dir))
+}
+
+/// Returns whether two paths differ at most in separators and `.` components.
+fn has_same_steps(left: &Path, right: &Path) -> bool {
+    let steps = |path: &Path| {
+        path.components()
+            .filter(|component| *component != Component::CurDir)
+            .map(|component| component.as_os_str().to_owned())
+            .collect::<Vec<_>>()
+    };
+    steps(left) == steps(right)
 }
 
 pub(crate) fn raw_source_path(plan: &ActionPlan, operation: &PlannedFileOperation) -> PathBuf {

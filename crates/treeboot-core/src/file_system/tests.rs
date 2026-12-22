@@ -500,3 +500,23 @@ fn open_source_file_should_refuse_anything_but_a_regular_file() {
         );
     }
 }
+
+#[test]
+fn preserved_source_link_should_drop_steps_that_the_target_may_lack() {
+    let (root, worktree) = temp_workspace("preserved-detour-symlink");
+    let source_dir = root.join("shared");
+    fs::create_dir_all(source_dir.join("dir")).expect("source dir should be created");
+    fs::create_dir_all(source_dir.join("detour")).expect("detour should be created");
+    let detour: PathBuf = ["detour", "..", "dir"].iter().collect();
+    symlink_dir(detour, source_dir.join("link")).expect("source symlink should be created");
+
+    let (link_target, ..) = preserved_source_link(
+        &empty_plan(&root, &worktree),
+        FileOperationKind::Sync,
+        &source_dir.join("link"),
+        &worktree.join("shared/link"),
+    )
+    .expect("preserved symlink should plan");
+
+    assert_eq!(link_target.as_os_str(), "dir");
+}
