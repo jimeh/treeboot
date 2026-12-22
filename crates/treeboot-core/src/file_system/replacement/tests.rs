@@ -274,7 +274,7 @@ fn staged_entry_should_not_take_an_existing_name() {
     let [file, link, free] = ["file", "link", "free"].map(|name| fixture.worktree().join(name));
     fs::write(&file, "mine").expect("file should be written");
     symlink_file("missing", &link).expect("link should be created");
-    let options = staged_file_options(MetadataPolicy::default());
+    let options = staged_file_options(&fixture.source_metadata(), MetadataPolicy::default());
     let create_file = |path: &Path| options.open(path).map(drop);
     let create_link = |path: &Path| create_symlink_impl(Path::new("new"), path, false);
 
@@ -317,15 +317,15 @@ fn staged_file_should_not_be_readable_more_widely_than_the_target() {
         metadata.permissions().mode() & 0o7777
     };
 
-    for preserved in [true, false] {
+    for (source_mode, preserved) in [(0o604, true), (0o004, true), (0o604, false)] {
         let fixture = Fixture::new(Target::File);
         let source_path = fixture.temp.path().join("source");
-        fs::set_permissions(&source_path, Permissions::from_mode(0o604))
+        fs::set_permissions(&source_path, Permissions::from_mode(source_mode))
             .expect("source mode should be set");
         let sibling = fixture.temp.path().join("sibling");
         fs::write(&sibling, "").expect("sibling should be written");
         let (staged_mode, final_mode) = if preserved {
-            (0o600, 0o604)
+            (0o200 | (source_mode & 0o400), source_mode)
         } else {
             (mode(&sibling), mode(&sibling))
         };

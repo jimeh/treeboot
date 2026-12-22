@@ -38,7 +38,7 @@ pub(crate) fn replace_file<R: Read>(
     metadata_policy: MetadataPolicy,
     reporter: Option<&mut dyn Reporter>,
 ) -> Result<Option<crate::BootstrapWarning>> {
-    let options = staged_file_options(metadata_policy);
+    let options = staged_file_options(&source_file.metadata, metadata_policy);
     let (staged, mut file) = StagedEntry::create(target_path, |path| options.open(path))
         .map_err(|source| io_error(operation, target_path, source))?;
     let target = TargetFile {
@@ -137,19 +137,20 @@ fn create_with_free_name<T>(
     ))
 }
 
-fn staged_file_options(metadata_policy: MetadataPolicy) -> OpenOptions {
+fn staged_file_options(source: &fs::Metadata, metadata_policy: MetadataPolicy) -> OpenOptions {
     let mut options = File::options();
     options.write(true).create_new(true);
     #[cfg(unix)]
     if metadata_policy.permissions {
-        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
-        // Nobody else may read the content before the final permissions apply.
-        // Without them, the mode that creation gives is the final one.
-        options.mode(0o600);
+        // Only the owner may read the content before the final permissions apply,
+        // and only if those allow it. Without them, the mode that creation gives
+        // is the final one.
+        options.mode(0o200 | (source.mode() & 0o400));
     }
     #[cfg(not(unix))]
-    let _ = metadata_policy;
+    let _ = (source, metadata_policy);
 
     options
 }

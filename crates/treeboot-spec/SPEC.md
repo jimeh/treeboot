@@ -1788,6 +1788,11 @@ Replacing a file needs free space for the new file while the old one still
 exists, and permission to create entries in the target's directory. There is no
 fallback that overwrites the old file in place.
 
+treeboot checks the target before it changes it, but cannot exclude another
+program that changes the target between a check and the step that follows. The
+entry that was put there can then be replaced. On platforms that move the old
+entry aside first, it can also be moved into the temporary directory.
+
 If treeboot is interrupted, for example by a signal or a power loss, a temporary
 entry can stay next to the target. On platforms that cannot replace every kind
 of entry in one step, the old entry can then be inside a temporary directory
