@@ -364,16 +364,15 @@ fn staged_file_should_have_its_group_before_its_content() {
         .output()
         .expect("id should run");
     let own_group = fixture.source_metadata().gid();
+    let source_path = fixture.temp.path().join("source");
     let Some(other_group) = String::from_utf8_lossy(&groups.stdout)
         .split_whitespace()
         .filter_map(|group| group.parse().ok())
-        .find(|group| *group != own_group)
+        .find(|group| *group != own_group && chown(&source_path, None, Some(*group)).is_ok())
     else {
-        // Only root could give the source another group.
+        // This user cannot give the source another group.
         return;
     };
-    chown(fixture.temp.path().join("source"), None, Some(other_group))
-        .expect("source group should be set");
     let staged_group = Cell::new(None);
     let end = || {
         let staged = fixture.staged().expect("file should be staged");
@@ -588,6 +587,31 @@ fn failed_restore_should_keep_and_name_the_old_entry() {
         fs::read_to_string(kept).expect("old entry should be kept"),
         "old"
     );
+}
+
+#[test]
+fn failed_exchange_should_not_overwrite_an_entry_that_took_the_place() {
+    let fixture = Fixture::new(Target::File);
+    let staged = fixture.stage_file("new");
+    let rename = |from: &Path, to: &Path| {
+        if to == fixture.target() {
+            fs::write(to, "other")?;
+            return Err(io::Error::other("rename failed"));
+        }
+        fs::rename(from, to)
+    };
+
+    let result = publish_by_exchange(COPY, staged, &fixture.target(), &rename);
+
+    let message = assert_io_error(result, &fixture.target());
+    let kept = fixture
+        .staged()
+        .expect("old entry should be kept")
+        .join("target");
+    assert!(message.contains(&format!("{kept:?}")), "{message}");
+    let content = |path: &Path| fs::read_to_string(path).expect("entry should be kept");
+    assert_eq!(content(&kept), "old");
+    assert_eq!(content(&fixture.target()), "other");
 }
 
 #[test]

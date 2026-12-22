@@ -1780,9 +1780,9 @@ names start with `.treeboot-` and end with `.tmp`, and creating one never
 overwrites or removes an existing entry. A temporary file must never be readable
 more widely than the final target. When an operation fails, treeboot tries to
 remove its temporary entries, except one that holds an old entry it could not
-put back. The error then names where the old entry is. If the new entry is in
-place but a temporary entry cannot be removed, the operation fails and names
-what is left.
+put back, for example because another program took its place. The error then
+names where the old entry is. If the new entry is in place but a temporary entry
+cannot be removed, the operation fails and names what is left.
 
 Replacing a file needs free space for the new file while the old one still
 exists, and permission to create entries in the target's directory. There is no

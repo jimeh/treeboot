@@ -572,7 +572,12 @@ fn execute_file_operation_group_should_keep_target_when_replacing_fails() {
             &mut RejectOwnershipWarning,
         );
 
-        assert!(result.is_err(), "{action:?}");
+        match &action {
+            FileAction::CopyFile { .. } => {
+                assert!(matches!(result, Err(Error::Output { .. })), "{result:?}");
+            }
+            _ => assert!(result.is_err()),
+        }
         assert_eq!(
             fs::read_to_string(&target_path).ok().as_deref(),
             Some("old"),
@@ -581,4 +586,45 @@ fn execute_file_operation_group_should_keep_target_when_replacing_fails() {
         let entries = fs::read_dir(&worktree).expect("worktree should be readable");
         assert_eq!(entries.count(), 1, "{action:?}");
     }
+}
+
+/// A later `copy` skips a file that exists, so it must not be left empty.
+#[cfg(unix)]
+#[test]
+fn execute_file_operation_group_should_write_content_of_new_file_before_its_owner() {
+    use std::os::unix::fs::MetadataExt;
+
+    let (root, worktree) = temp_workspace("new-file-owner");
+    let foreign = PathBuf::from("/etc/passwd");
+    let owner = |path: &Path| {
+        fs::metadata(path)
+            .expect("metadata should be readable")
+            .uid()
+    };
+    if owner(&worktree) == owner(&foreign) {
+        // Root can give files away without a warning.
+        return;
+    }
+
+    let result = execute_file_operation_group(
+        &plan(&root, &worktree),
+        &group(vec![FileAction::CopyFile {
+            operation: FileOperationKind::Copy,
+            source: foreign.clone(),
+            target: PathBuf::from("target"),
+            source_path: foreign.clone(),
+            source_in_root: false,
+            target_path: worktree.join("target"),
+            metadata_policy: MetadataPolicy::default(),
+            replace: false,
+        }]),
+        FileExecutionOptions::default(),
+        &mut RejectOwnershipWarning,
+    );
+
+    assert!(matches!(result, Err(Error::Output { .. })), "{result:?}");
+    assert_eq!(
+        fs::read(worktree.join("target")).expect("target should be readable"),
+        fs::read(foreign).expect("source should be readable")
+    );
 }

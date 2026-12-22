@@ -590,7 +590,7 @@ group; verbose mode reports the concrete action stream.
 - `file_system/replacement.rs` replaces existing files and links for `copy`,
   `sync`, and `symlink`. It completes the new entry under an exclusively created
   random name in the target's directory, then renames it over the target. A drop
-  guard removes the staged entry unless it was published, before
+  guard tries to remove the staged entry unless it was published, before
   `with_writable_parent` restores the parent's permissions.
 - A Windows rename cannot replace a read-only file or a directory link, or put a
   directory link over a file. In those cases the target first moves into a new

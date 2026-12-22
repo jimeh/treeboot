@@ -13,10 +13,11 @@ use std::path::{Path, PathBuf};
 use std::os::windows::fs::FileTypeExt;
 
 use super::{
-    SourceFile, TargetFile, conflict, create_symlink_impl, ensure_target_parent_exists, io_error,
-    maybe_metadata, remove_file_or_link, write_file,
+    SourceFile, TargetFile, apply_ownership, apply_times_and_permissions, conflict,
+    create_symlink_impl, ensure_target_parent_exists, io_error, maybe_metadata,
+    remove_file_or_link,
 };
-use crate::file_actions::MetadataPolicy;
+use crate::file_actions::{MetadataPolicy, MetadataTarget};
 use crate::{FileOperationKind, Reporter, Result};
 
 const NAME_ATTEMPTS: usize = 16;
@@ -31,25 +32,32 @@ fn rename_entry(from: &Path, to: &Path) -> io::Result<()> {
 /// Replaces the target with a copy of an open source.
 pub(crate) fn replace_file<R: Read>(
     operation: FileOperationKind,
-    source_file: SourceFile<R>,
+    mut source_file: SourceFile<R>,
     target_path: &Path,
     worktree_path: &Path,
     metadata_policy: MetadataPolicy,
     reporter: Option<&mut dyn Reporter>,
 ) -> Result<Option<crate::BootstrapWarning>> {
     let options = staged_file_options(metadata_policy);
-    let (staged, file) = StagedEntry::create(target_path, |path| options.open(path))
+    let (staged, mut file) = StagedEntry::create(target_path, |path| options.open(path))
         .map_err(|source| io_error(operation, target_path, source))?;
-    let warning = write_file(
+    let target = TargetFile {
+        path: &staged.path,
+        reported_path: target_path,
+    };
+    let metadata = &source_file.metadata;
+    // Before the content, because with permissions ignored the group that the
+    // file was created with may be able to read it.
+    let warning = apply_ownership(operation, target, metadata, metadata_policy, reporter)?;
+    io::copy(&mut source_file.file, &mut file)
+        .map_err(|source| target.io_error(operation, source))?;
+    drop(file);
+    apply_times_and_permissions(
         operation,
-        source_file,
-        file,
-        TargetFile {
-            path: &staged.path,
-            reported_path: target_path,
-        },
+        target,
+        metadata,
         metadata_policy,
-        reporter,
+        MetadataTarget::File,
     )?;
     publish(operation, staged, target_path, worktree_path, &rename_entry)?;
 
@@ -191,7 +199,8 @@ fn rename_cannot_replace(staged_path: &Path, target_path: &Path) -> bool {
 }
 
 /// Moves the target aside, publishes the staged entry, and removes the old
-/// entry. If the staged entry cannot be published, the old one moves back.
+/// entry. If the staged entry cannot be published, the old one moves back,
+/// unless something else has taken the target's place.
 #[cfg(any(windows, test))]
 fn publish_by_exchange(
     operation: FileOperationKind,
@@ -213,7 +222,15 @@ fn publish_by_exchange(
     }
 
     if let Err(error) = rename(&staged.path, target_path) {
-        if let Err(restore_error) = rename(&old_path, target_path) {
+        let restored = if fs::symlink_metadata(target_path).is_ok() {
+            Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "another entry took its place",
+            ))
+        } else {
+            rename(&old_path, target_path)
+        };
+        if let Err(restore_error) = restored {
             return Err(target_error(io::Error::new(
                 error.kind(),
                 format!(

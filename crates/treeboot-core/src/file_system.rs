@@ -606,56 +606,31 @@ fn open_checked_source_file(
 /// Writes an open source to a target that does not exist yet.
 pub(crate) fn copy_file_with_metadata_with_policy(
     operation: FileOperationKind,
-    source_file: SourceFile,
+    mut source_file: SourceFile,
     target_path: &Path,
     worktree_path: &Path,
     metadata_policy: MetadataPolicy,
     reporter: Option<&mut dyn Reporter>,
 ) -> Result<Option<crate::BootstrapWarning>> {
     ensure_target_parent_exists(operation, target_path, worktree_path)?;
-    let target_file = File::options()
+    let mut target_file = File::options()
         .write(true)
         .create_new(true)
         .open(target_path)
         .map_err(|source| io_error(operation, target_path, source))?;
 
-    write_file(
-        operation,
-        source_file,
-        target_file,
-        TargetFile::at(target_path),
-        metadata_policy,
-        reporter,
-    )
-}
-
-/// Writes the content and metadata of a source to `target_file`, which is newly
-/// created and open at `target`.
-fn write_file<R: Read>(
-    operation: FileOperationKind,
-    mut source_file: SourceFile<R>,
-    mut target_file: File,
-    target: TargetFile<'_>,
-    metadata_policy: MetadataPolicy,
-    reporter: Option<&mut dyn Reporter>,
-) -> Result<Option<crate::BootstrapWarning>> {
-    let metadata = &source_file.metadata;
-    // Before the content, so that a group that is about to lose access never has
-    // it.
-    let ownership_warning =
-        apply_ownership(operation, target, metadata, metadata_policy, reporter)?;
     io::copy(&mut source_file.file, &mut target_file)
-        .map_err(|source| target.io_error(operation, source))?;
+        .map_err(|source| io_error(operation, target_path, source))?;
     drop(target_file);
-    apply_times_and_permissions(
+
+    apply_metadata_from_source(
         operation,
-        target,
-        metadata,
+        TargetFile::at(target_path),
+        &source_file.metadata,
         metadata_policy,
         MetadataTarget::File,
-    )?;
-
-    Ok(ownership_warning)
+        reporter,
+    )
 }
 
 pub(crate) fn apply_metadata(
