@@ -840,7 +840,7 @@ pub(crate) fn ensure_preserved_source_symlink_safe(
 
     let (current_link_target, current_final_target, current_target_is_dir) =
         preserved_source_link(plan, operation, source_path, target_path)?;
-    if current_link_target != link_target
+    if current_link_target.as_os_str() != link_target.as_os_str()
         || current_final_target != final_target
         || current_target_is_dir != target_is_dir
     {

@@ -2398,15 +2398,15 @@ copied symlinks to point at the analogous worktree destination when it can.
 Root-local symlink targets are mapped by root-relative path into the worktree
 before treeboot computes the destination symlink. The rewritten text is the
 relative path from the directory of the worktree link to that destination,
-without `.` components and without repeated or trailing separators. No rewrite
-is needed when the source text differs from that path only in separators and `.`
-components, as `dir/` or `./dir` does from `dir`. Then treeboot preserves the
-symlink target text. For a safe, resolvable root-local source symlink, treeboot
-prints a warning if its final worktree referent does not exist and will not be
-created by the current run, including as the parent directory of another path.
-This warning does not apply to a dangling source symlink, which fails
-validation. Projects that need custom symlink handling should use a configured
-command.
+without `.` components and without repeated or trailing separators, or `.` when
+the destination is that directory itself. No rewrite is needed when the source
+text differs from that path only in separators and `.` components, as `dir/` or
+`./dir` does from `dir`. Then treeboot preserves the symlink target text. For a
+safe, resolvable root-local source symlink, treeboot prints a warning if its
+final worktree referent does not exist and will not be created by the current
+run, including as the parent directory of another path. This warning does not
+apply to a dangling source symlink, which fails validation. Projects that need
+custom symlink handling should use a configured command.
 
 ### File metadata preservation
 
