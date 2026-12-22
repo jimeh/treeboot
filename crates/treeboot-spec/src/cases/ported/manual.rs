@@ -515,11 +515,11 @@ pub(crate) fn copy_and_sync_should_reject_source_symlink_to_file_with_trailing_s
     write_tree(&source, &[("file", "new\n")]);
     symlink_file(
         format!("file{}", std::path::MAIN_SEPARATOR),
-        source.join("link"),
+        source.join("broken"),
     );
-    assert!(std::fs::read_to_string(source.join("link")).is_err());
+    assert!(std::fs::read_to_string(source.join("broken")).is_err());
     let targets = ["shared", "nested/deep/shared"].map(|path| repo.worktree_path().join(path));
-    let existing = [("file", "old\n"), ("link", "keep\n")];
+    let existing = [("file", "old\n"), ("broken", "keep\n")];
     for target in &targets {
         write_tree(target, &existing);
     }
@@ -528,9 +528,9 @@ pub(crate) fn copy_and_sync_should_reject_source_symlink_to_file_with_trailing_s
     for paths in [
         &["shared"][..],
         &["shared", "--target", "nested/deep/shared"],
-        &["shared/link"],
-        &["shared/link", "--target", "nested/deep/shared/link"],
-        &["shared/file", "shared/link"],
+        &["shared/broken"],
+        &["shared/broken", "--target", "nested/deep/shared/broken"],
+        &["shared/file", "shared/broken"],
     ] {
         for command in [
             &["copy"][..],
@@ -543,7 +543,8 @@ pub(crate) fn copy_and_sync_should_reject_source_symlink_to_file_with_trailing_s
                 .args(paths)
                 .current_dir(repo.worktree_path())
                 .assert()
-                .failure();
+                .code(1)
+                .stderr(predicate::str::contains("broken"));
 
             for target in &targets {
                 assert_tree(target, &existing);

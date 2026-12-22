@@ -1225,11 +1225,11 @@ pub(crate) fn run_should_reject_source_symlink_to_file_with_trailing_separator()
     write_tree(&source, &[("file", "new\n")]);
     symlink_file(
         format!("file{}", std::path::MAIN_SEPARATOR),
-        source.join("link"),
+        source.join("broken"),
     );
     write_file(
         &repo.worktree_path().join(".treeboot.toml"),
-        r#"copy = ["shared/file", "shared/link"]"#,
+        "copy = [\"shared/file\", \"shared/broken\"]\ncommands = [\"mkdir ran\"]\n",
     );
 
     for command in [&["check"][..], &["plan"], &["run", "--force"]] {
@@ -1237,9 +1237,11 @@ pub(crate) fn run_should_reject_source_symlink_to_file_with_trailing_separator()
             .args(command)
             .current_dir(repo.worktree_path())
             .assert()
-            .failure();
+            .code(1)
+            .stderr(predicate::str::contains("broken"));
 
         assert!(!repo.worktree_path().join("shared").exists());
+        assert!(!repo.worktree_path().join("ran").exists());
     }
 }
 
