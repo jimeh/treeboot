@@ -31,7 +31,7 @@ use tree::{Fixture, Snapshot, TARGET, TARGET_PARENT, below, symlinks_supported};
 /// runners.
 const CASES: u32 = 96;
 /// Reaches every situation in `labels.rs`.
-const SEED: u64 = 284;
+const SEED: u64 = 319;
 /// Bounds the search for a smaller failing case, so that a failure on a slow
 /// machine is reported instead of running into the time limit of a CI job.
 const MAX_SHRINK_MILLISECONDS: u32 = 60_000;
@@ -79,7 +79,7 @@ fn a_second_identical_run_should_change_nothing() {
 
 #[test]
 fn a_dry_run_should_touch_nothing() {
-    check_all("a_dry_run_should_touch_nothing", any_case(), |case| {
+    let property = |case: &Case| {
         let fixture = Fixture::new(&case.source, &case.target);
         let before = fixture.snapshot();
 
@@ -91,7 +91,11 @@ fn a_dry_run_should_touch_nothing() {
             (Outcome::Failure, Ok(_)) => Err("the dry run missed a failure".into()),
             _ => Ok(()),
         }
-    });
+    };
+    // The cases that the coverage test counts. A failure that a real run finds
+    // too late may leave no trace there, depending on the directory order.
+    check_all("a_dry_run_should_touch_nothing", sync_case(), property);
+    check_all("a_dry_run_should_touch_nothing", copy_case(), property);
 }
 
 #[test]

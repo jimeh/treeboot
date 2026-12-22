@@ -237,6 +237,9 @@ impl fmt::Debug for Case {
     }
 }
 
+// Large strategies are boxed. Nested by value, they overflow the stack of a test
+// thread in a debug build.
+
 pub fn any_case() -> impl Strategy<Value = Case> {
     prop_oneof![sync_case(), copy_case()]
 }
@@ -252,10 +255,9 @@ pub fn sync_case() -> impl Strategy<Value = Case> {
         compare,
         include_or_delete,
         any::<bool>(),
-        filters(),
-        trees(),
+        filters_and_trees(),
     )
-        .prop_map(|(compare, (include, delete), force, filters, trees)| {
+        .prop_map(|(compare, (include, delete), force, (filters, trees))| {
             let operation = Operation::Sync {
                 compare,
                 delete,
@@ -273,8 +275,8 @@ pub fn copy_case() -> impl Strategy<Value = Case> {
         1 => Just((CopyMode::Strict, true)),
         1 => Just((CopyMode::Strict, false)),
     ];
-    (mode, includes(), filters(), trees()).prop_map(
-        |((mode, target_missing), include, filters, (source, target))| {
+    (mode, includes(), filters_and_trees()).prop_map(
+        |((mode, target_missing), include, (filters, (source, target)))| {
             let target = if target_missing { Tree::new() } else { target };
             case(Operation::Copy(mode), include, filters, (source, target))
         },
@@ -282,12 +284,13 @@ pub fn copy_case() -> impl Strategy<Value = Case> {
 }
 
 type Filters = (Vec<Rule>, bool, bool);
+type Trees = (Tree, Tree);
 
 fn case(
     operation: Operation,
     include: Vec<Pattern>,
     (ignore, ignore_permissions, ignore_ownership): Filters,
-    (source, target): (Tree, Tree),
+    (source, target): Trees,
 ) -> Case {
     Case {
         operation,
@@ -300,7 +303,59 @@ fn case(
     }
 }
 
-fn filters() -> impl Strategy<Value = Filters> {
+fn filters_and_trees() -> BoxedStrategy<(Filters, Trees)> {
+    prop_oneof![
+        10 => (filters(), trees()),
+        2 => (filters(), lone_conflict()).prop_map(|(filters, (ignore, trees))| {
+            let (_, ignore_permissions, ignore_ownership) = filters;
+            ((ignore, ignore_permissions, ignore_ownership), trees)
+        }),
+    ]
+    .boxed()
+}
+
+/// A path that has to fail, beside a file that nothing blocks. Such a case has
+/// to fail before it changes anything, and random trees rarely contain one
+/// without another conflict.
+fn lone_conflict() -> BoxedStrategy<(Vec<Rule>, Trees)> {
+    let directory = Node::Directory {
+        mode: Some(WRITABLE),
+    };
+    let rule = |negated, name| Rule {
+        negated,
+        pattern: Pattern::Name {
+            name,
+            directory_only: false,
+        },
+    };
+    // A re-included file whose ignored parent is a file or link in the target.
+    let blocker = prop_oneof![1 => file(), 2 => target_link()];
+    let blocked_re_inclusion = (file(), blocker).prop_map(move |(file, blocker)| {
+        (
+            vec![rule(false, "vendor"), rule(true, "keep")],
+            vec![("vendor", directory), ("vendor/keep", file)],
+            vec![("vendor", blocker)],
+        )
+    });
+    let unsafe_link = select(vec![Referent::Missing, Referent::Elsewhere])
+        .prop_map(|referent| (vec![], vec![("vendor", Node::Link(referent))], vec![]));
+
+    (file(), prop_oneof![blocked_re_inclusion, unsafe_link])
+        .prop_map(move |(free, (ignore, mut source, mut target))| {
+            source.extend([("", directory), ("a", free)]);
+            target.push(("", directory));
+            let tree = |nodes: Vec<(&str, Node)>| -> Tree {
+                nodes
+                    .into_iter()
+                    .map(|(path, node)| (PathBuf::from(path), node))
+                    .collect()
+            };
+            (ignore, (tree(source), tree(target)))
+        })
+        .boxed()
+}
+
+fn filters() -> BoxedStrategy<Filters> {
     let any_rule = || {
         (prop::bool::weighted(0.35), pattern())
             .prop_map(|(negated, pattern)| Rule { negated, pattern })
@@ -325,9 +380,10 @@ fn filters() -> impl Strategy<Value = Filters> {
     let ignore = prop_oneof![1 => vec(any_rule(), 0..=4), 2 => re_inclusion];
     (
         ignore,
-        prop::bool::weighted(0.25),
+        prop::bool::weighted(0.35),
         prop::bool::weighted(0.15),
     )
+        .boxed()
 }
 
 fn includes() -> impl Strategy<Value = Vec<Pattern>> {
@@ -362,7 +418,7 @@ struct Slot {
     children: Children,
 }
 
-fn trees() -> impl Strategy<Value = (Tree, Tree)> {
+fn trees() -> BoxedStrategy<Trees> {
     let children = children(DEPTH);
     let top = prop_oneof![
         1 => entry_pair().prop_map(Slot::leaf),
@@ -375,6 +431,7 @@ fn trees() -> impl Strategy<Value = (Tree, Tree)> {
         slot.plant(PathBuf::new(), Some(&mut source), Some(&mut target));
         (source, target)
     })
+    .boxed()
 }
 
 type Children = Vec<(&'static str, Slot)>;
@@ -468,7 +525,7 @@ const fn both((source, target): (Node, Node)) -> Pair {
 
 /// Files and links that sync and a forced copy can always reconcile, except
 /// for a rare unsafe source link.
-fn entry_pair() -> impl Strategy<Value = Pair> {
+fn entry_pair() -> BoxedStrategy<Pair> {
     prop_oneof![
         3 => file().prop_map(|node| (Some(node), None)),
         4 => file().prop_map(|node| (None, Some(node))),
@@ -481,6 +538,7 @@ fn entry_pair() -> impl Strategy<Value = Pair> {
         1 => (source_link(), target_link()).prop_map(both),
         1 => (source_link(), file()).prop_map(both),
     ]
+    .boxed()
 }
 
 fn directory_pair() -> impl Strategy<Value = Pair> {
@@ -529,7 +587,7 @@ fn file_and_variation() -> impl Strategy<Value = (Node, Node)> {
 
 fn content() -> impl Strategy<Value = &'static str> {
     // "one" and "two" have the same size.
-    select(vec!["one", "two", ""])
+    prop_oneof![2 => Just("one"), 2 => Just("two"), 1 => Just("")]
 }
 
 fn modified() -> impl Strategy<Value = u64> {

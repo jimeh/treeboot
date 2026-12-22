@@ -131,11 +131,11 @@ const SITUATIONS: &[Situation] = &[
     link_situation("source link to a directory", (11, 11), |facts| {
         facts.source_link(Referent::Directory)
     }),
-    link_situation("source link that dangles", (1, 1), |facts| {
-        facts.source_link(Referent::Missing)
+    link_situation("only a dangling source link fails", (1, 1), |facts| {
+        facts.fails_only_for_source_link(Referent::Missing)
     }),
-    link_situation("source link that leaves the root", (1, 1), |facts| {
-        facts.source_link(Referent::Elsewhere)
+    link_situation("only a link out of the root fails", (1, 1), |facts| {
+        facts.fails_only_for_source_link(Referent::Elsewhere)
     }),
     link_situation("target link to elsewhere", (11, 11), |facts| {
         facts.any_link(|_, target| target == Some(Node::Link(Referent::Elsewhere)))
@@ -192,16 +192,21 @@ const SITUATIONS: &[Situation] = &[
         facts.result().is_none()
     }),
     situation("re-inclusion below a file or link", (1, 1), |facts| {
-        facts.pairs.iter().any(|(path, _, target)| {
-            facts.scopes.get(path.as_path()) == Some(&Scope::Traversed)
-                && target.is_some_and(|target| !target.is_directory())
-        })
+        facts.blocked_re_inclusions().next().is_some()
     }),
-    situation("such a re-inclusion beside a change", (1, 1), |facts| {
-        facts.pairs.iter().any(|(path, _, target)| {
-            facts.scopes.get(path.as_path()) == Some(&Scope::Traversed)
-                && target.is_some_and(|target| !target.is_directory())
-        }) && facts.any_applied(|_, target| target.is_none())
+    situation("only such a re-inclusion fails", (1, 1), |facts| {
+        facts.fails_only_for_blocked_re_inclusion()
+    }),
+    // Below a file, or a link to one, every access fails anyway. Below another
+    // link, only a check of the parents prevents a write through the link.
+    link_situation("only a re-inclusion below a link fails", (1, 1), |facts| {
+        facts.fails_only_for_blocked_re_inclusion()
+            && facts.blocked_re_inclusions().all(|path| {
+                matches!(
+                    facts.case.target[path],
+                    Node::Link(referent) if referent != Referent::File
+                )
+            })
     }),
     situation("success with changes", (26, 16), |facts| {
         facts
@@ -349,6 +354,39 @@ impl<'a> Facts<'a> {
                 .zip(file(target))
                 .is_some_and(|(source, target)| test(source, target))
         })
+    }
+
+    /// Ignored source directories with a re-included path below them, whose
+    /// target is a file or link.
+    fn blocked_re_inclusions(&self) -> impl Iterator<Item = &Path> {
+        self.pairs.iter().filter_map(|(path, _, target)| {
+            let blocked = self.scopes.get(path.as_path()) == Some(&Scope::Traversed)
+                && target.is_some_and(|target| !target.is_directory());
+            blocked.then_some(path.as_path())
+        })
+    }
+
+    fn fails_only_for_blocked_re_inclusion(&self) -> bool {
+        self.fails_only_for(self.blocked_re_inclusions())
+    }
+
+    fn fails_only_for_source_link(&self, referent: Referent) -> bool {
+        self.fails_only_for(self.pairs.iter().filter_map(|(path, source, _)| {
+            let unsafe_link = *source == Some(Node::Link(referent)) && self.is_applied(path);
+            unsafe_link.then_some(path.as_path())
+        }))
+    }
+
+    /// Returns whether the operation would succeed and change something without
+    /// these source paths. Then no other conflict can hide a missing failure,
+    /// and a late failure can leave changes behind.
+    fn fails_only_for<'b>(&self, culprits: impl Iterator<Item = &'b Path>) -> bool {
+        let mut rest = self.case.clone();
+        for culprit in culprits {
+            rest.source.retain(|path, _| !path.starts_with(culprit));
+        }
+        self.result().is_none()
+            && matches!(predict(&rest), Outcome::Success(result) if result != rest.target)
     }
 
     /// Tests the files on both sides that a successful sync compares this way.
