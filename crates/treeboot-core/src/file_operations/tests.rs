@@ -2931,9 +2931,7 @@ fn apply_file_operations_should_reject_source_symlink_that_stops_resolving_befor
         .expect_err("a broken source symlink should fail before target replacement");
 
     assert!(
-        error
-            .to_string()
-            .contains(&source_dir.join("link").display().to_string()),
+        matches!(&error, Error::FileOperationIo { path, .. } if *path == source_dir.join("link")),
         "unexpected error: {error}"
     );
     assert_eq!(
