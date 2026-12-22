@@ -538,9 +538,10 @@ fn entry_pair() -> BoxedStrategy<Pair> {
         1 => source_link().prop_map(|link| (Some(link), None)),
         1 => source_link().prop_map(|link| (Some(link), Some(link))),
         1 => (source_link(), target_link()).prop_map(both),
-        2 => select(vec![
+        3 => select(vec![
             (Referent::File, Referent::SlashedFile),
             (Referent::Directory, Referent::SlashedDirectory),
+            (Referent::SlashedDirectory, Referent::Directory),
         ])
         .prop_map(|(source, target)| both((Node::Link(source), Node::Link(target)))),
         1 => (source_link(), file()).prop_map(both),
@@ -592,17 +593,20 @@ fn file_and_variation() -> impl Strategy<Value = (Node, Node)> {
         })
 }
 
-/// A file and one of the same size with other content, which only its time or a
-/// checksum reveals.
+/// Files with different content, of which often only the size, the time, or a
+/// checksum reveals it.
 fn file_and_rewrite() -> impl Strategy<Value = (Node, Node)> {
-    (modified(), modified(), file_mode()).prop_map(|(modified, old_modified, mode)| {
-        let file = |content, modified| Node::File {
-            content,
-            modified,
-            mode: Some(mode),
-        };
-        (file("one", modified), file("two", old_modified))
-    })
+    let contents = select(vec![("one", "two"), ("one", "two"), ("one", "")]);
+    (contents, modified(), modified(), file_mode()).prop_map(
+        |((content, old_content), modified, old_modified, mode)| {
+            let file = |content, modified| Node::File {
+                content,
+                modified,
+                mode: Some(mode),
+            };
+            (file(content, modified), file(old_content, old_modified))
+        },
+    )
 }
 
 /// A file and one with the same content but another time, which a checksum

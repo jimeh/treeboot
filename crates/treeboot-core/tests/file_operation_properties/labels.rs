@@ -97,6 +97,11 @@ const SITUATIONS: &[Situation] = &[
                 && source.modified != target.modified
         })
     }),
+    situation("sync that only a size reveals", (1, 0), |facts| {
+        facts.any_synced_file(SyncCompare::Metadata, |source, target| {
+            source.content.len() != target.content.len() && source.modified == target.modified
+        })
+    }),
     situation("sync that only a checksum reveals", (1, 0), |facts| {
         facts.any_synced_file(SyncCompare::Checksum, |source, target| {
             source.content != target.content
@@ -131,8 +136,14 @@ const SITUATIONS: &[Situation] = &[
     link_situation("source link to a directory", (11, 11), |facts| {
         facts.source_link(Referent::Directory)
     }),
-    link_situation("source link with a trailing separator", (3, 3), |facts| {
-        facts.source_link(Referent::SlashedDirectory)
+    link_situation("link written without its separator", (1, 1), |facts| {
+        facts.result().is_some_and(|result| {
+            facts.pairs.iter().any(|(path, source, target)| {
+                facts.is_applied(path)
+                    && *source == Some(Node::Link(Referent::SlashedDirectory))
+                    && result.get(*path) != target.as_ref()
+            })
+        })
     }),
     link_situation("only a dangling source link fails", (1, 1), |facts| {
         facts.fails_only_for_source_link(Referent::Missing)
@@ -146,8 +157,11 @@ const SITUATIONS: &[Situation] = &[
     link_situation("target link that dangles", (5, 5), |facts| {
         facts.any_link(|_, target| target == Some(Node::Link(Referent::Missing)))
     }),
-    link_situation("target link that is already right", (3, 3), |facts| {
-        facts.any_link(|source, target| source.map(rewritten) == target)
+    link_situation("target link that is already right", (1, 1), |facts| {
+        facts.result().is_some()
+            && facts.any_applied(|source, target| {
+                matches!(source, Node::Link(_)) && Some(rewritten(source)) == target
+            })
     }),
     link_situation("only a separator differs", (1, 1), |facts| {
         facts.result().is_some()
