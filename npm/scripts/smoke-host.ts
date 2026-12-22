@@ -47,6 +47,12 @@ if (platformPackage === undefined) {
     `No npm package for host ${process.platform}/${process.arch}`,
   );
 }
+const installedBinary = join(
+  "node_modules",
+  platformPackage.npmName,
+  "bin",
+  platformPackage.executableName,
+);
 const cargoContents = await readFile(join(root, "Cargo.toml"), "utf8");
 const version = cargoContents.match(/^version = "([^"]+)"/m)?.[1];
 if (version === undefined) {
@@ -231,9 +237,10 @@ async function smokeInstall(
   }
 }
 
-// A published binary can print the same version as the staged one, so compare
-// the contents of the binary that each facade entry point resolves. The local
-// launcher resolves it the same way.
+// A published binary can print the same version as the staged one, so each
+// facade entry point must resolve the binary of the top-level platform package,
+// which the staged tarball was installed as, and its contents must match the
+// staged binary. The local launcher resolves it the same way.
 async function assertNodeApiRunsStagedBinary(
   manager: "bun" | "npm",
   directory: string,
@@ -259,14 +266,21 @@ async function assertNodeApiRunsStagedBinary(
     process.env,
   );
   const stagedBinary = await readFile(binaryPath);
+  const expectedPath = await realpath(join(directory, installedBinary));
   for (const [entryPoint, resolvedPath] of [
     ["ESM", esmBinaryPath],
     ["CommonJS", commonJsBinaryPath],
   ] as const) {
+    if ((await realpath(resolvedPath)) !== expectedPath) {
+      throw new Error(
+        `${manager} install: the ${entryPoint} facade resolves ${resolvedPath}, ` +
+          `not the staged platform package's ${expectedPath}`,
+      );
+    }
     if (!stagedBinary.equals(await readFile(resolvedPath))) {
       throw new Error(
         `${manager} install: the ${entryPoint} facade resolves ${resolvedPath}, ` +
-          `which is not the staged binary ${binaryPath}`,
+          `whose contents differ from the staged binary ${binaryPath}`,
       );
     }
   }

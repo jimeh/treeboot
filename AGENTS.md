@@ -335,19 +335,20 @@ work. Lefthook checks staged Markdown files through
   check uses private `npm_config_prefix` and `npm_config_cache` directories.
   Both launchers must print exactly the staged binary's `--version` output. That
   cannot tell a published binary of the same version from the staged one, so for
-  each install the smoke test also compares the bytes of the binary that the
-  facade's ESM and CommonJS entry points resolve. When the version is published,
-  a plain `bun add` of both tarballs also installs the registry platform package
-  nested under the facade, which resolves it; the Bun consumer's `overrides`
-  entry points the platform package at the staged tarball instead. Keep that
-  `file:` reference relative with forward slashes so it works on Windows. Both
-  launchers add every ancestor directory's `node_modules/.bin` to `PATH`, which
-  isolation cannot remove, so the smoke test fails when an ancestor of its
-  install directory, lexical or physical, holds a `treeboot` shim; npm walks the
-  physical working directory, which differs under a symlinked temp directory. On
-  POSIX, the npm negative check makes the local shim's target non-executable,
-  puts a decoy `treeboot` ahead of the inherited `PATH`, and requires `npx` to
-  fail; Windows has no executable bit to break the shim with.
+  each install the smoke test also requires the facade's ESM and CommonJS entry
+  points to resolve the top-level platform package's binary, and its bytes to
+  match the staged binary. When the version is published, a plain `bun add` of
+  both tarballs also installs the registry platform package nested under the
+  facade, which resolves it; the Bun consumer's `overrides` entry points the
+  platform package at the staged tarball instead. Keep that `file:` reference
+  relative with forward slashes so it works on Windows. Both launchers add every
+  ancestor directory's `node_modules/.bin` to `PATH`, which isolation cannot
+  remove, so the smoke test fails when an ancestor of its install directory,
+  lexical or physical, holds a `treeboot` shim; npm walks the physical working
+  directory, which differs under a symlinked temp directory. On POSIX, the npm
+  negative check makes the local shim's target non-executable, puts a decoy
+  `treeboot` ahead of the inherited `PATH`, and requires `npx` to fail; Windows
+  has no executable bit to break the shim with.
 
 - GitHub Actions are pinned and checked with `pinact`. `.pinact.yaml` applies a
   7-day minimum release age to updates and API-backed checks. Pinact does not
