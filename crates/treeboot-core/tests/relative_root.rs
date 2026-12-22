@@ -82,6 +82,38 @@ fn file_operations_should_read_from_a_root_above_the_working_directory() {
         [Some("right"), Some("right"), Some("right"), None]
     );
 
+    // Planning checks the target directories above a re-included path. The
+    // second worktree spelling starts with `..`.
+    let ignored = |target, worktree: &str| {
+        let context = context("../../root", PathBuf::from(worktree));
+        let operation = FileOperation::sync(&context, "tree", target, span)
+            .and_then(|operation| operation.with_delete(true))
+            .and_then(|operation| {
+                operation.with_ignore(vec!["vendor".to_owned(), "!vendor/keep".to_owned()])
+            })
+            .expect("sync operation should normalize");
+        plan(&context, operation, ActionPlanOptions::default())
+    };
+    fs::create_dir_all(base.join("root/tree/vendor")).expect("source should be created");
+    for name in ["keep", "other"] {
+        fs::write(base.join("root/tree/vendor").join(name), "right")
+            .expect("source should be written");
+    }
+    for (target, spelling) in [("tree-1", "worktree"), ("tree-2", "../b/worktree")] {
+        let vendor = worktree.join(target).join("vendor");
+        fs::create_dir_all(&vendor).expect("target should be created");
+        fs::write(vendor.join("mine"), "mine").expect("target should be written");
+        execute(&ignored(target, spelling)).expect("plan should execute");
+        assert_eq!(
+            ["keep", "other", "mine"]
+                .map(|name| fs::read_to_string(vendor.join(name)).ok())
+                .each_ref()
+                .map(Option::as_deref),
+            [Some("right"), None, Some("mine")],
+            "worktree {spelling}"
+        );
+    }
+
     // The root `..` is `base/a`, so this allowed source is outside it even
     // though `../../root/.env` starts with `..`.
     let one_up = context("..", PathBuf::from("worktree"));
@@ -115,6 +147,25 @@ fn file_operations_should_read_from_a_root_above_the_working_directory() {
             fs::read_link(worktree.join("nested/shared/link")).expect("link should be created"),
             PathBuf::from("../../.env")
         );
+
+        for (target, spelling) in [("tree-3", "worktree"), ("tree-4", "../b/worktree")] {
+            let outside = base.join(target);
+            fs::create_dir(&outside).expect("outside directory should be created");
+            fs::create_dir(worktree.join(target)).expect("target should be created");
+            symlink(&outside, worktree.join(target).join("vendor"))
+                .expect("target symlink should be created");
+            // A dry run only plans.
+            let error = Executor::new(ExecuteOptions {
+                dry_run: true,
+                ..ExecuteOptions::default()
+            })
+            .execute(&ignored(target, spelling), &mut Discard)
+            .expect_err("a linked target directory should be refused");
+            assert!(
+                error.to_string().contains("target parent is a symlink"),
+                "unexpected error for worktree {spelling}: {error}"
+            );
+        }
 
         // Every spelling of a source that planning found inside the root is
         // refused once its directory becomes a link out of the root.
