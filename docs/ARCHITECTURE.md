@@ -545,8 +545,9 @@ group; verbose mode reports the concrete action stream.
   matches. It looks nothing up below a target that is not a real directory.
 - Asks for the target spelling last, for entries that pass the source spelling
   and the include gate. The include scan does the same before a match counts, so
-  a protected match creates or repairs no parent. The scan for the zero-match
-  include warning uses the source spelling only.
+  a protected match creates or repairs no parent. Without a `!` rule, it also
+  asks before it enters a directory that is not itself included. The scan for
+  the zero-match include warning uses the source spelling only.
 - Traverses ignored source directories only when a `!` rule could re-include
   something below them, and creates or repairs nothing for the directories
   themselves. Before planning the first in-scope child of an ignored directory,
