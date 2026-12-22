@@ -403,6 +403,104 @@ pub(crate) fn sync_should_honor_ignore_metadata_permissions() {
     assert_eq!(mode, 0o644);
 }
 
+pub(crate) fn sync_should_repair_metadata_of_read_only_target() {
+    let repo = git_worktree();
+    let source = repo.root_path().join("config");
+    let target = repo.worktree_path().join("config");
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_100_000_000);
+    let new = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_200_000_000);
+    for (file, modified) in [(&source, old), (&target, new)] {
+        write_file(file, "value\n");
+        set_modified(file, modified);
+    }
+    set_read_only(&target);
+
+    // Equal contents, so the target only needs the source's metadata.
+    treeboot()
+        .args(["sync", "config", "--compare", "checksum"])
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success()
+        .stdout("treeboot: sync metadata config -> config\n");
+
+    let metadata = std::fs::metadata(&target).expect("target metadata should be readable");
+    assert_eq!(
+        metadata
+            .modified()
+            .expect("target mtime should be readable"),
+        old
+    );
+    assert!(!metadata.permissions().readonly());
+
+    // The repaired target keeps a read-only source's flag.
+    set_modified(&target, new);
+    set_read_only(&target);
+    set_read_only(&source);
+
+    treeboot()
+        .args(["sync", "config", "--compare", "checksum"])
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success()
+        .stdout("treeboot: sync metadata config -> config\n");
+
+    let metadata = std::fs::metadata(&target).expect("target metadata should be readable");
+    assert_eq!(
+        metadata
+            .modified()
+            .expect("target mtime should be readable"),
+        old
+    );
+    assert!(metadata.permissions().readonly());
+}
+
+fn set_modified(file: &std::path::Path, modified: std::time::SystemTime) {
+    std::fs::File::options()
+        .write(true)
+        .open(file)
+        .and_then(|file| file.set_times(std::fs::FileTimes::new().set_modified(modified)))
+        .expect("mtime should be set");
+}
+
+fn set_read_only(file: &std::path::Path) {
+    let mut permissions = std::fs::metadata(file)
+        .expect("metadata should be readable")
+        .permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(file, permissions).expect("file should become read-only");
+}
+
+pub(crate) fn sync_should_replace_symlink_with_trailing_separator() {
+    let repo = git_worktree();
+    let target = repo.worktree_path().join("shared/link");
+    for root in [repo.root_path(), repo.worktree_path()] {
+        std::fs::create_dir_all(root.join("shared")).expect("directory should be created");
+        write_file(&root.join("shared/file"), "value\n");
+    }
+    symlink_file("file", repo.root_path().join("shared/link"));
+    // The separator breaks a link to a file.
+    symlink_file(format!("file{}", std::path::MAIN_SEPARATOR), &target);
+    assert!(std::fs::read_to_string(&target).is_err());
+
+    treeboot()
+        .args(["sync", "shared", "--compare", "checksum", "--verbose"])
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(format!(
+            "treeboot: sync {} -> {}",
+            display_path("shared/link"),
+            display_path("shared/link")
+        )));
+
+    let link = std::fs::read_link(&target).expect("target should be a symlink");
+    assert_eq!(link.as_os_str(), "file");
+    assert_eq!(
+        std::fs::read_to_string(&target).expect("target link should resolve"),
+        "value\n"
+    );
+}
+
 pub(crate) fn sync_verbose_should_report_concrete_file_actions() {
     let repo = git_worktree();
     std::fs::create_dir_all(repo.root_path().join("shared"))
