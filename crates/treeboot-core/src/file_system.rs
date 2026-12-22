@@ -527,11 +527,11 @@ pub(crate) fn copy_file_with_metadata(
     root_path: &Path,
     worktree_path: &Path,
 ) -> Result<()> {
+    let source_file = open_source_file(operation, source_path, Some(root_path))?;
     copy_file_with_metadata_with_policy(
         operation,
-        source_path,
+        source_file,
         target_path,
-        Some(root_path),
         worktree_path,
         MetadataPolicy::default(),
         None,
@@ -539,23 +539,37 @@ pub(crate) fn copy_file_with_metadata(
     .map(|_| ())
 }
 
-/// Copies one file. When `required_root` is set, the source must still resolve
-/// inside it.
-pub(crate) fn copy_file_with_metadata_with_policy(
+/// A checked source file that is open for copying.
+pub(crate) struct SourceFile {
+    file: File,
+    metadata: Metadata,
+}
+
+/// Checks a source and opens it. When `required_root` is set, the source must
+/// still resolve inside it.
+pub(crate) fn open_source_file(
     operation: FileOperationKind,
     source_path: &Path,
-    target_path: &Path,
     required_root: Option<&Path>,
-    worktree_path: &Path,
-    metadata_policy: MetadataPolicy,
-    reporter: Option<&mut dyn Reporter>,
-) -> Result<Option<crate::BootstrapWarning>> {
-    let source_metadata = ensure_source_file_safe(operation, source_path, required_root)?;
-    let mut source_file = File::open(source_path).map_err(|source| Error::FileOperationIo {
+) -> Result<SourceFile> {
+    let metadata = ensure_source_file_safe(operation, source_path, required_root)?;
+    let file = File::open(source_path).map_err(|source| Error::FileOperationIo {
         operation: operation.as_str(),
         path: source_path.to_path_buf(),
         source,
     })?;
+    Ok(SourceFile { file, metadata })
+}
+
+/// Writes an open source to a target that does not exist yet.
+pub(crate) fn copy_file_with_metadata_with_policy(
+    operation: FileOperationKind,
+    mut source_file: SourceFile,
+    target_path: &Path,
+    worktree_path: &Path,
+    metadata_policy: MetadataPolicy,
+    reporter: Option<&mut dyn Reporter>,
+) -> Result<Option<crate::BootstrapWarning>> {
     ensure_target_parent_exists(operation, target_path, worktree_path)?;
     let mut target_file = File::options()
         .write(true)
@@ -567,7 +581,7 @@ pub(crate) fn copy_file_with_metadata_with_policy(
             source,
         })?;
 
-    io::copy(&mut source_file, &mut target_file).map_err(|source| Error::FileOperationIo {
+    io::copy(&mut source_file.file, &mut target_file).map_err(|source| Error::FileOperationIo {
         operation: operation.as_str(),
         path: target_path.to_path_buf(),
         source,
@@ -577,7 +591,7 @@ pub(crate) fn copy_file_with_metadata_with_policy(
     apply_metadata_from_source(
         operation,
         target_path,
-        &source_metadata,
+        &source_file.metadata,
         metadata_policy,
         MetadataTarget::File,
         reporter,
@@ -720,9 +734,7 @@ fn apply_ownership(
     Ok(None)
 }
 
-/// Checks that a source is still a regular file and, when `required_root` is
-/// set, that it still resolves inside it.
-pub(crate) fn ensure_source_file_safe(
+fn ensure_source_file_safe(
     operation: FileOperationKind,
     source_path: &Path,
     required_root: Option<&Path>,

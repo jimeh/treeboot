@@ -446,3 +446,34 @@ fn relative_path_should_lead_from_one_path_to_the_other() {
         }
     }
 }
+
+#[test]
+fn copy_should_use_the_file_that_was_checked() {
+    let temp = tempfile::TempDir::new().expect("tempdir should be created");
+    let root = temp.path().join("root");
+    let worktree = temp.path().join("worktree");
+    fs::create_dir_all(&root).expect("root should be created");
+    fs::create_dir_all(&worktree).expect("worktree should be created");
+    let source = root.join("source");
+    fs::write(&source, "checked").expect("source should be written");
+
+    let source_file = open_source_file(FileOperationKind::Copy, &source, Some(&root))
+        .expect("source should open");
+    fs::rename(&source, root.join("moved")).expect("source should move");
+    fs::write(&source, "swapped").expect("source should be replaced");
+    let target = worktree.join("target");
+    copy_file_with_metadata_with_policy(
+        FileOperationKind::Copy,
+        source_file,
+        &target,
+        &worktree,
+        MetadataPolicy::default(),
+        None,
+    )
+    .expect("an open source should copy");
+
+    assert_eq!(
+        fs::read_to_string(target).expect("target should be readable"),
+        "checked"
+    );
+}

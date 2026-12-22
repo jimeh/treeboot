@@ -1765,10 +1765,10 @@ non-directory after validation, that operation fails before mutating the target.
 Every file operation source must resolve inside `TREEBOOT_ROOT_PATH`. Sources
 outside the root path are validation errors by default.
 
-Immediately before copy or sync writes a regular file, treeboot must re-check
-the live source. If the source is no longer a regular file, or resolved inside
-the root path at validation and no longer does, that operation fails before
-creating or replacing the target file.
+Before copy or sync creates or replaces a regular file, treeboot must re-check
+and open the live source. If the source is no longer a regular file, cannot be
+opened, or resolved inside the root path at validation and no longer does, that
+operation fails before creating or replacing the target file.
 
 ### Command boundary
 
@@ -1797,7 +1797,7 @@ normal command-start `allow_failure` policy.
 | Command `env` overrides treeboot-owned variables            | Fail before any file operation or command runs.                 |
 | Copy or sync encounters an unsafe source symlink            | Fail before any file operation or command runs.                 |
 | Copy or sync source file leaves the root path before apply  | Fail that operation before mutating the target.                 |
-| Copy or sync source file is not a regular file at apply     | Fail that operation before mutating the target.                 |
+| Copy or sync source is not a readable regular file at apply | Fail that operation before mutating the target.                 |
 | Preserved copy or sync source symlink changes before apply  | Fail that operation before mutating the target.                 |
 | Strict mode with any sync operation                         | Fail before any file operation or command runs.                 |
 | `--dry-run`                                                 | Print the validation error, change no files, and exit non-zero. |
