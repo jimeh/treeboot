@@ -2,7 +2,7 @@
 //! snapshots of what is really there.
 
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::{self, File, FileTimes, FileType};
 use std::io::Write as _;
@@ -47,7 +47,8 @@ impl Node {
 }
 
 /// What a link points at. The first three are in the root checkout for a
-/// source link, and at the same path in the worktree for a target link.
+/// source link, and at the same path in the worktree for a target link. The
+/// last is outside both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Referent {
     File,
@@ -103,7 +104,9 @@ pub struct Entry {
 enum Kind {
     File(Vec<u8>),
     Directory,
-    Link(PathBuf),
+    /// Not a path, because paths compare equal with and without a trailing
+    /// separator, which breaks a link to a file.
+    Link(OsString),
 }
 
 impl Entry {
@@ -119,7 +122,11 @@ impl Entry {
                 Some(at(modified)),
             ),
             Node::Directory { mode } => (Kind::Directory, mode.filter(|_| cfg!(unix)), None),
-            Node::Link(referent) => (Kind::Link(link_text(TARGET, path, referent)), None, None),
+            Node::Link(referent) => (
+                Kind::Link(link_text(TARGET, path, referent).into_os_string()),
+                None,
+                None,
+            ),
         };
         Self {
             kind,
@@ -136,7 +143,11 @@ impl Entry {
             .expect("modified time should be readable");
         let (kind, mode, modified) = if metadata.is_symlink() {
             (
-                Kind::Link(fs::read_link(path).expect("link should be readable")),
+                Kind::Link(
+                    fs::read_link(path)
+                        .expect("link should be readable")
+                        .into_os_string(),
+                ),
                 None,
                 None,
             )
@@ -172,7 +183,7 @@ impl Entry {
         let mut text = match &self.kind {
             Kind::File(content) => format!("file {:?}", String::from_utf8_lossy(content)),
             Kind::Directory => "directory".to_owned(),
-            Kind::Link(target) => format!("link to {}", target.display()),
+            Kind::Link(target) => format!("link to {}", Path::new(target).display()),
         };
         if let Some(mode) = self.mode {
             write!(text, " {mode:04o}").expect("writing to a string should succeed");

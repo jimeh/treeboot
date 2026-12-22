@@ -8,11 +8,12 @@ use proptest::prelude::*;
 use proptest::sample::select;
 use treeboot_core::{ManualFileOperationOptions, MetadataField, SyncCompare};
 
-use crate::tree::{Node, Referent, SOURCE, TARGET, Tree, below, link_text, symlinks_supported};
+use crate::tree::{Node, Referent, SOURCE, TARGET, Tree, below, link_text};
 
 /// Every name in a tree and in a pattern, so that patterns often match.
 const NAMES: [&str; 4] = ["a", "keep", "vendor", "x.log"];
 const DEPTH: u32 = 3;
+const WRITABLE: u32 = 0o755;
 
 #[derive(Clone)]
 pub struct Case {
@@ -120,6 +121,14 @@ impl fmt::Display for Rule {
 }
 
 impl Case {
+    /// Returns the case for a machine that cannot create symlinks.
+    pub fn without_links(mut self) -> Self {
+        for tree in [&mut self.source, &mut self.target] {
+            tree.retain(|_, node| !matches!(node, Node::Link(_)));
+        }
+        self
+    }
+
     pub const fn is_sync(&self) -> bool {
         matches!(self.operation, Operation::Sync { .. })
     }
@@ -386,7 +395,7 @@ fn children(depth: u32) -> BoxedStrategy<Children> {
         // Failures, unless a rule ignores this path. Children are then on one
         // side only.
         2 => directory((prop_oneof![file(), source_link()], target_directory()).prop_map(both), &children),
-        2 => directory((source_directory(), target_link()).prop_map(both), &children),
+        3 => directory((source_directory(), prop_oneof![file(), target_link()]).prop_map(both), &children),
     ]
     .boxed();
     NAMES
@@ -426,14 +435,21 @@ impl Slot {
             node: Option<Node>,
         ) -> Option<&'a mut Tree> {
             let tree = tree?;
-            let node =
-                node.filter(|node| symlinks_supported() || !matches!(node, Node::Link(_)))?;
+            let node = node?;
             tree.insert(path.to_path_buf(), node);
             node.is_directory().then_some(tree)
         }
 
         let mut source = add(source, &path, self.source);
-        let mut target = add(target, &path, self.target);
+        // Only root could remove the contents of a read-only directory below
+        // another target-only one, and the spec does not cover that.
+        let target_node = match self.target {
+            Some(Node::Directory { .. }) if source.is_none() => Some(Node::Directory {
+                mode: Some(WRITABLE),
+            }),
+            node => node,
+        };
+        let mut target = add(target, &path, target_node);
         for (name, child) in self.children {
             child.plant(
                 path.join(name),
@@ -451,7 +467,7 @@ const fn both((source, target): (Node, Node)) -> Pair {
 }
 
 /// Files and links that sync and a forced copy can always reconcile, except
-/// for a rare dangling source link.
+/// for a rare unsafe source link.
 fn entry_pair() -> impl Strategy<Value = Pair> {
     prop_oneof![
         3 => file().prop_map(|node| (Some(node), None)),
@@ -488,7 +504,7 @@ fn file() -> impl Strategy<Value = Node> {
 
 /// A file and a copy of it in which each property may have changed.
 fn file_and_variation() -> impl Strategy<Value = (Node, Node)> {
-    let sometimes = 0.4;
+    let sometimes = 0.5;
     (
         (content(), prop::option::weighted(sometimes, content())),
         (modified(), prop::option::weighted(sometimes, modified())),
@@ -529,10 +545,9 @@ fn source_directory() -> impl Strategy<Value = Node> {
         .prop_map(|mode| Node::Directory { mode: Some(mode) })
 }
 
-/// Never read-only: only root could remove the contents of such a directory
-/// below another target-only one, and the spec does not cover that.
+/// Read-only only where the source has a directory too.
 fn target_directory() -> impl Strategy<Value = Node> {
-    prop_oneof![4 => Just(0o755), 1 => Just(0o700)]
+    prop_oneof![4 => Just(WRITABLE), 1 => Just(0o700), 1 => Just(0o555)]
         .prop_map(|mode| Node::Directory { mode: Some(mode) })
 }
 
@@ -540,7 +555,7 @@ fn source_link() -> impl Strategy<Value = Node> {
     prop_oneof![
         5 => Just(Referent::File),
         5 => Just(Referent::Directory),
-        1 => Just(Referent::Missing),
+        1 => prop_oneof![Just(Referent::Missing), Just(Referent::Elsewhere)],
     ]
     .prop_map(Node::Link)
 }

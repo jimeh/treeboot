@@ -9,8 +9,8 @@ use proptest::test_runner::{Config, TestRunner};
 use treeboot_core::SyncCompare;
 
 use crate::case::{Case, Operation};
-use crate::model::{Outcome, Scope, predict};
-use crate::tree::{Node, Referent, symlinks_supported};
+use crate::model::{Outcome, Scope, differs, predict};
+use crate::tree::{Node, Referent};
 
 /// More failures than this leave too few cases that change something.
 const MAXIMUM_FAILURE_PERCENT: usize = 40;
@@ -20,6 +20,7 @@ struct Situation {
     /// The fewest sync and copy cases that have to be in it, or zero when the
     /// operation does not need it.
     minimum: (usize, usize),
+    needs_links: bool,
     occurs: fn(&Facts) -> bool,
 }
 
@@ -31,7 +32,19 @@ const fn situation(
     Situation {
         label,
         minimum,
+        needs_links: false,
         occurs,
+    }
+}
+
+const fn link_situation(
+    label: &'static str,
+    minimum: (usize, usize),
+    occurs: fn(&Facts) -> bool,
+) -> Situation {
+    Situation {
+        needs_links: true,
+        ..situation(label, minimum, occurs)
     }
 }
 
@@ -77,22 +90,60 @@ const SITUATIONS: &[Situation] = &[
     situation("files with only another mode or time", (5, 3), |facts| {
         facts.any_files(|source, target| source.content == target.content && source != target)
     }),
-    situation("source link to a file", (11, 11), |facts| {
+    situation("sync that only a time reveals", (1, 0), |facts| {
+        facts.any_synced_file(SyncCompare::Metadata, |source, target| {
+            source.content != target.content
+                && source.content.len() == target.content.len()
+                && source.modified != target.modified
+        })
+    }),
+    situation("sync that only a checksum reveals", (1, 0), |facts| {
+        facts.any_synced_file(SyncCompare::Checksum, |source, target| {
+            source.content != target.content
+                && source.content.len() == target.content.len()
+                && source.modified == target.modified
+        })
+    }),
+    situation("repair that keeps an ignored mode", (1, 0), |facts| {
+        facts.case.ignore_permissions
+            && facts.any_synced_file(SyncCompare::Checksum, |source, target| {
+                source.content == target.content
+                    && source.modified != target.modified
+                    && source.mode != target.mode
+            })
+    }),
+    situation("change in a read-only target directory", (3, 2), |facts| {
+        facts.result().is_some_and(|result| {
+            let paths = result.keys().chain(facts.case.target.keys());
+            paths
+                .filter(|path| result.get(*path) != facts.case.target.get(*path))
+                .any(|path| {
+                    let parent = path
+                        .parent()
+                        .and_then(|parent| facts.case.target.get(parent));
+                    parent == Some(&Node::Directory { mode: Some(0o555) })
+                })
+        })
+    }),
+    link_situation("source link to a file", (11, 11), |facts| {
         facts.source_link(Referent::File)
     }),
-    situation("source link to a directory", (11, 11), |facts| {
+    link_situation("source link to a directory", (11, 11), |facts| {
         facts.source_link(Referent::Directory)
     }),
-    situation("source link that dangles", (1, 1), |facts| {
+    link_situation("source link that dangles", (1, 1), |facts| {
         facts.source_link(Referent::Missing)
     }),
-    situation("target link to elsewhere", (11, 11), |facts| {
+    link_situation("source link that leaves the root", (1, 1), |facts| {
+        facts.source_link(Referent::Elsewhere)
+    }),
+    link_situation("target link to elsewhere", (11, 11), |facts| {
         facts.any_link(|_, target| target == Some(Node::Link(Referent::Elsewhere)))
     }),
-    situation("target link that dangles", (5, 5), |facts| {
+    link_situation("target link that dangles", (5, 5), |facts| {
         facts.any_link(|_, target| target == Some(Node::Link(Referent::Missing)))
     }),
-    situation("target link that is already right", (3, 3), |facts| {
+    link_situation("target link that is already right", (3, 3), |facts| {
         facts.any_link(|source, target| source == target)
     }),
     situation("ignored path", (18, 18), |facts| {
@@ -146,6 +197,12 @@ const SITUATIONS: &[Situation] = &[
                 && target.is_some_and(|target| !target.is_directory())
         })
     }),
+    situation("such a re-inclusion beside a change", (1, 1), |facts| {
+        facts.pairs.iter().any(|(path, _, target)| {
+            facts.scopes.get(path.as_path()) == Some(&Scope::Traversed)
+                && target.is_some_and(|target| !target.is_directory())
+        }) && facts.any_applied(|_, target| target.is_none())
+    }),
     situation("success with changes", (26, 16), |facts| {
         facts
             .result()
@@ -155,19 +212,18 @@ const SITUATIONS: &[Situation] = &[
         facts.any_kept_file(|source, before, after| source == before && before == after)
     }),
     situation("metadata-only repair", (3, 0), |facts| {
-        facts.any_kept_file(|_, before, after| before.content == after.content && before != after)
+        facts.any_kept_file(|source, before, after| {
+            before != after
+                && facts
+                    .compare()
+                    .is_some_and(|compare| !differs(compare, source.node(), before.node()))
+        })
     }),
     situation("different content left alone", (1, 1), |facts| {
         facts.any_kept_file(|source, _, after| source.content != after.content)
     }),
     situation("checksum comparison", (22, 0), |facts| {
-        matches!(
-            facts.case.operation,
-            Operation::Sync {
-                compare: SyncCompare::Checksum,
-                ..
-            }
-        )
+        facts.compare() == Some(SyncCompare::Checksum)
     }),
     situation("ignored permissions", (11, 11), |facts| {
         facts.case.ignore_permissions
@@ -179,6 +235,16 @@ struct FileNode {
     content: &'static str,
     modified: u64,
     mode: Option<u32>,
+}
+
+impl FileNode {
+    const fn node(self) -> Node {
+        Node::File {
+            content: self.content,
+            modified: self.modified,
+            mode: self.mode,
+        }
+    }
 }
 
 struct Facts<'a> {
@@ -285,6 +351,22 @@ impl<'a> Facts<'a> {
         })
     }
 
+    /// Tests the files on both sides that a successful sync compares this way.
+    fn any_synced_file(
+        &self,
+        compare: SyncCompare,
+        test: impl Fn(FileNode, FileNode) -> bool,
+    ) -> bool {
+        self.result().is_some() && self.compare() == Some(compare) && self.any_files(test)
+    }
+
+    const fn compare(&self) -> Option<SyncCompare> {
+        match self.case.operation {
+            Operation::Sync { compare, .. } => Some(compare),
+            Operation::Copy(_) => None,
+        }
+    }
+
     /// Tests the source, old target, and new target of files that keep their
     /// old content, or get the same content again.
     fn any_kept_file(&self, test: impl Fn(FileNode, FileNode, FileNode) -> bool) -> bool {
@@ -327,6 +409,46 @@ pub fn check_coverage(
     copy: impl Strategy<Value = Case>,
 ) {
     let (sync, copy) = (generate(config, sync), generate(config, copy));
+    let without_links =
+        |cases: &[Case]| -> Vec<_> { cases.iter().cloned().map(Case::without_links).collect() };
+    let counts = count_situations(&sync, &copy);
+    let counts_without_links = count_situations(&without_links(&sync), &without_links(&copy));
+
+    println!(
+        "{:<44} sync copy of {} cases each, and without links",
+        "situation", config.cases
+    );
+    let mut rare = Vec::new();
+    for ((situation, counts), bare) in SITUATIONS.iter().zip(counts).zip(counts_without_links) {
+        let (label, minimum) = (situation.label, situation.minimum);
+        println!(
+            "{label:<44} {:>4} {:>4} {:>4} {:>4}",
+            counts.0, counts.1, bare.0, bare.1
+        );
+        // A machine without symlinks still has to reach everything else.
+        let reached = |minimum: usize, count, bare| {
+            count >= minimum && (situation.needs_links || bare >= minimum.min(1))
+        };
+        if !reached(minimum.0, counts.0, bare.0) || !reached(minimum.1, counts.1, bare.1) {
+            rare.push(label);
+        }
+    }
+    assert!(rare.is_empty(), "too few generated cases with: {rare:?}");
+
+    for cases in [&sync, &copy] {
+        let failures = cases
+            .iter()
+            .filter(|case| predict(case) == Outcome::Failure)
+            .count();
+        assert!(
+            failures <= cases.len() * MAXIMUM_FAILURE_PERCENT / 100,
+            "too many cases fail: {failures}"
+        );
+    }
+}
+
+/// Returns how many sync and copy cases are in each situation.
+fn count_situations(sync: &[Case], copy: &[Case]) -> Vec<(usize, usize)> {
     let sync: Vec<_> = sync.iter().map(Facts::new).collect();
     let copy: Vec<_> = copy.iter().map(Facts::new).collect();
     let count = |cases: &[Facts<'_>], situation: &Situation| {
@@ -335,30 +457,10 @@ pub fn check_coverage(
             .filter(|facts| (situation.occurs)(facts))
             .count()
     };
-
-    let mut rare = Vec::new();
-    println!(
-        "{:<44} sync copy of {} cases each",
-        "situation", config.cases
-    );
-    for situation in SITUATIONS {
-        let label = situation.label;
-        let counts = (count(&sync, situation), count(&copy, situation));
-        println!("{label:<44} {:>4} {:>4}", counts.0, counts.1);
-
-        let possible = symlinks_supported() || !label.contains("link");
-        if possible && (counts.0 < situation.minimum.0 || counts.1 < situation.minimum.1) {
-            rare.push(label);
-        }
-        if label == "predicted failure" {
-            let limit = sync.len() * MAXIMUM_FAILURE_PERCENT / 100;
-            assert!(
-                counts.0 <= limit && counts.1 <= limit,
-                "too many cases fail: {counts:?}"
-            );
-        }
-    }
-    assert!(rare.is_empty(), "too few generated cases with: {rare:?}");
+    SITUATIONS
+        .iter()
+        .map(|situation| (count(&sync, situation), count(&copy, situation)))
+        .collect()
 }
 
 /// Returns exactly the cases that a property with the same configuration gets.

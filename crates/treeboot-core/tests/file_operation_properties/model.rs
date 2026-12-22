@@ -126,8 +126,8 @@ const fn bare_parent(target: Option<Node>) -> Option<Node> {
 /// Returns the new target of an in-scope path, or `None` for a conflict or an
 /// unsafe source symlink.
 fn apply(case: &Case, source: Node, target: Option<Node>) -> Option<Node> {
-    // A dangling link in scope is a validation error.
-    if source == Node::Link(Referent::Missing) {
+    // An in-scope link that dangles or leaves the root is a validation error.
+    if matches!(source, Node::Link(Referent::Missing | Referent::Elsewhere)) {
         return None;
     }
 
@@ -220,6 +220,17 @@ fn with_mode(node: Node, change: impl Fn(Option<u32>) -> Option<u32>) -> Node {
         Node::Directory { mode } => Node::Directory { mode: change(mode) },
         Node::Link(_) => node,
     }
+}
+
+/// Returns the paths that sync reports as deleted. A directory that goes as a
+/// whole is one deletion.
+pub fn reported_deletions(before: &Tree, after: &Tree) -> Vec<PathBuf> {
+    let deleted = |path: &Path| before.contains_key(path) && !after.contains_key(path);
+    before
+        .keys()
+        .filter(|path| deleted(path) && !path.parent().is_some_and(deleted))
+        .cloned()
+        .collect()
 }
 
 fn delete_target_only(case: &Case, result: &mut Tree) {

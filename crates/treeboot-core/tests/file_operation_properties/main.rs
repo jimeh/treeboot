@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use proptest::strategy::Strategy;
 use proptest::test_runner::{
@@ -24,14 +24,14 @@ mod tree;
 
 use case::{Case, any_case, copy_case, sync_case};
 use known_bugs::known_bug;
-use model::{Outcome, predict};
-use tree::{Fixture, Snapshot, TARGET, TARGET_PARENT};
+use model::{Outcome, predict, reported_deletions};
+use tree::{Fixture, Snapshot, TARGET, TARGET_PARENT, below, symlinks_supported};
 
-/// Keeps the tests to a few seconds on the slowest CI runners, which take about
-/// ten times as long as a Linux machine.
+/// Takes about a second on Linux, and about ten times as long on the slowest CI
+/// runners.
 const CASES: u32 = 96;
 /// Reaches every situation in `labels.rs`.
-const SEED: u64 = 45;
+const SEED: u64 = 284;
 /// Bounds the search for a smaller failing case, so that a failure on a slow
 /// machine is reported instead of running into the time limit of a CI job.
 const MAX_SHRINK_MILLISECONDS: u32 = 60_000;
@@ -79,14 +79,45 @@ fn a_second_identical_run_should_change_nothing() {
 
 #[test]
 fn a_dry_run_should_touch_nothing() {
-    check("a_dry_run_should_touch_nothing", any_case(), |case| {
+    check_all("a_dry_run_should_touch_nothing", any_case(), |case| {
         let fixture = Fixture::new(&case.source, &case.target);
         let before = fixture.snapshot();
 
-        let _ = run(&fixture, case, true);
+        let result = run(&fixture, case, true);
 
-        before.expect(&fixture.snapshot(), "the dry run changed something")
+        before.expect(&fixture.snapshot(), "the dry run changed something")?;
+        match (predict(case), result) {
+            (Outcome::Success(_), Err(error)) => Err(format!("the dry run failed: {error}")),
+            (Outcome::Failure, Ok(_)) => Err("the dry run missed a failure".into()),
+            _ => Ok(()),
+        }
     });
+}
+
+#[test]
+fn a_dry_run_should_report_what_the_run_does() {
+    check(
+        "a_dry_run_should_report_what_the_run_does",
+        any_case(),
+        |case| {
+            let fixture = Fixture::new(&case.source, &case.target);
+            let dry_run = run(&fixture, case, true);
+
+            let Ok(applied) = run(&fixture, case, false) else {
+                return Ok(());
+            };
+
+            let planned = dry_run.map_err(|error| format!("only the dry run failed: {error}"))?;
+            let planned: Vec<_> = planned.into_iter().map(as_applied).collect();
+            if planned == applied {
+                Ok(())
+            } else {
+                Err(format!(
+                    "the dry run reported {planned:#?}\n\nbut the run reported {applied:#?}"
+                ))
+            }
+        },
+    );
 }
 
 #[test]
@@ -161,12 +192,14 @@ fn matches_model(case: &Case) -> Result<(), String> {
 
     let after = fixture.snapshot();
     match (predict(case), result) {
-        (Outcome::Success(tree), Ok(_)) => {
+        (Outcome::Success(tree), Ok(events)) => {
             if case.source.is_empty() {
                 return before.expect(&after, "a missing source changed something");
             }
             let actual = after.retain(|path| path.starts_with(TARGET));
-            Snapshot::expected_target(&tree).expect(&actual, "the target differs from the model")
+            Snapshot::expected_target(&tree)
+                .expect(&actual, "the target differs from the model")?;
+            expect_deletions(&reported_deletions(&case.target, &tree), &events)
         }
         (Outcome::Success(_), Err(error)) => Err(format!(
             "expected success, but the operation failed: {error}"
@@ -180,6 +213,33 @@ fn matches_model(case: &Case) -> Result<(), String> {
         (Outcome::Failure, Err(error)) => {
             before.expect(&after, &format!("changes before the failure \"{error}\""))
         }
+    }
+}
+
+fn expect_deletions(expected: &[PathBuf], events: &[OutputEvent]) -> Result<(), String> {
+    let expected: Vec<_> = expected
+        .iter()
+        .map(|path| {
+            below(TARGET, path)
+                .strip_prefix("worktree")
+                .expect("target should be in the worktree")
+                .to_path_buf()
+        })
+        .collect();
+    let mut reported: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            OutputEvent::FileDeleted { path } => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
+    reported.sort();
+    if reported == expected {
+        Ok(())
+    } else {
+        Err(format!(
+            "expected the reported deletions {expected:?}, but got {reported:?}"
+        ))
     }
 }
 
@@ -202,17 +262,44 @@ fn default_config() -> Config {
 }
 
 /// Runs a property on random cases and reports the smallest failing one.
+///
+/// Skips the cases that a known bug keeps from succeeding.
 fn check(
     test: &str,
     cases: impl Strategy<Value = Case>,
     property: impl Fn(&Case) -> Result<(), String>,
 ) {
+    check_except(test, cases, known_bug, property);
+}
+
+/// Like [`check`], for properties that no known bug affects.
+fn check_all(
+    test: &str,
+    cases: impl Strategy<Value = Case>,
+    property: impl Fn(&Case) -> Result<(), String>,
+) {
+    check_except(test, cases, |_| None, property);
+}
+
+fn check_except(
+    test: &str,
+    cases: impl Strategy<Value = Case>,
+    skip: impl Fn(&Case) -> Option<&'static str>,
+    property: impl Fn(&Case) -> Result<(), String>,
+) {
+    let cases = cases.prop_map(|case| {
+        if symlinks_supported() {
+            case
+        } else {
+            case.without_links()
+        }
+    });
     let config = contextualize_config(default_config());
     let (seed, count) = (config.rng_seed, config.cases);
     let skipped = RefCell::new(BTreeMap::<_, u32>::new());
 
     let result = TestRunner::new(config).run(&cases, |case| {
-        if let Some(bug) = known_bug(&case) {
+        if let Some(bug) = skip(&case) {
             *skipped.borrow_mut().entry(bug).or_default() += 1;
             return Ok(());
         }
@@ -226,7 +313,7 @@ fn check(
         Ok(()) => {}
         Err(TestError::Abort(reason)) => panic!("could not generate cases: {reason}"),
         Err(TestError::Fail(reason, case)) => panic!(
-            "{reason}\n\nsmallest failing case:\n{case:?}\n\nreproduce with:\n\
+            "{reason}\n\nsmallest failing case:\n{case:?}\n\nreproduce in a POSIX shell with:\n\
              PROPTEST_RNG_SEED={seed} PROPTEST_CASES={count} cargo test -p treeboot-core \
              --test file_operation_properties --locked -- --exact {test}\n"
         ),
@@ -280,6 +367,35 @@ const fn reports_change(event: &OutputEvent) -> bool {
             | OutputEvent::FileMetadataApplied { .. }
             | OutputEvent::FileDeleted { .. }
     )
+}
+
+/// Returns the event that a real run reports for a planned change.
+fn as_applied(event: OutputEvent) -> OutputEvent {
+    match event {
+        OutputEvent::FileWouldApply {
+            operation,
+            source,
+            target,
+        } => OutputEvent::FileApplied {
+            operation,
+            source,
+            target,
+        },
+        OutputEvent::FileMetadataWouldApply { source, target } => {
+            OutputEvent::FileMetadataApplied { source, target }
+        }
+        OutputEvent::FileWouldDelete { path } => OutputEvent::FileDeleted { path },
+        OutputEvent::FileWouldSkip {
+            operation,
+            target,
+            reason,
+        } => OutputEvent::FileSkipped {
+            operation,
+            target,
+            reason,
+        },
+        event => event,
+    }
 }
 
 /// Everything but the target. Directory times stay in the comparison except in

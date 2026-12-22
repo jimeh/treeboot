@@ -4,13 +4,13 @@
 //! module and its one call in `main.rs`.
 
 use crate::case::{Case, Operation};
-use crate::model::{Scope, differs};
+use crate::model::{Outcome, Scope, differs, predict};
 use crate::tree::Node;
 
-/// Returns the reported bug that keeps this case from behaving as the spec
-/// says, if any.
+/// Returns the reported bug that makes this case fail when it should succeed,
+/// if any.
 pub fn known_bug(case: &Case) -> Option<&'static str> {
-    (cfg!(windows) && repairs_read_only_file(case))
+    (cfg!(windows) && predict(case) != Outcome::Failure && repairs_read_only_file(case))
         .then_some("sync fails to repair the metadata of a read-only target file")
 }
 
