@@ -89,7 +89,11 @@ fn file_operations_should_read_from_a_root_above_the_working_directory() {
         let operation = FileOperation::sync(&context, "tree", target, span)
             .and_then(|operation| operation.with_delete(true))
             .and_then(|operation| {
-                operation.with_ignore(vec!["vendor".to_owned(), "!vendor/keep".to_owned()])
+                operation.with_ignore(
+                    ["vendor", "!vendor/keep", "cache"]
+                        .map(str::to_owned)
+                        .to_vec(),
+                )
             })
             .expect("sync operation should normalize");
         plan(&context, operation, ActionPlanOptions::default())
@@ -99,10 +103,17 @@ fn file_operations_should_read_from_a_root_above_the_working_directory() {
         fs::write(base.join("root/tree/vendor").join(name), "right")
             .expect("source should be written");
     }
+    // On a case-insensitive file system this reaches the ignored `cache/file`
+    // in the target, which has to stay as it is on every file system.
+    fs::create_dir(base.join("root/tree/Cache")).expect("source should be created");
+    fs::write(base.join("root/tree/Cache/file"), "right").expect("source should be written");
     for (target, spelling) in [("tree-1", "worktree"), ("tree-2", "../b/worktree")] {
         let vendor = worktree.join(target).join("vendor");
         fs::create_dir_all(&vendor).expect("target should be created");
         fs::write(vendor.join("mine"), "mine").expect("target should be written");
+        let cached = worktree.join(target).join("cache/file");
+        fs::create_dir(worktree.join(target).join("cache")).expect("target should be created");
+        fs::write(&cached, "mine").expect("target should be written");
         execute(&ignored(target, spelling)).expect("plan should execute");
         assert_eq!(
             ["keep", "other", "mine"]
@@ -110,6 +121,11 @@ fn file_operations_should_read_from_a_root_above_the_working_directory() {
                 .each_ref()
                 .map(Option::as_deref),
             [Some("right"), None, Some("mine")],
+            "worktree {spelling}"
+        );
+        assert_eq!(
+            fs::read_to_string(cached).ok().as_deref(),
+            Some("mine"),
             "worktree {spelling}"
         );
     }
