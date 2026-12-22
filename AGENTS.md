@@ -89,14 +89,21 @@ the risk. Escalate to two independent reviewers when an update is broad, changes
 behavior, crosses a trust boundary, or leaves meaningful uncertainty.
 
 After the required review, local validation, and all CI checks on the intended
-final commit pass, mark the PR ready and add the `coderabbit:review` label. A
-CodeRabbit status reported while the PR is still draft does not satisfy the
-gate. Require the resulting review or check to cover the exact final commit.
+final commit pass, mark the PR ready.
 
-Treat CodeRabbit as the final merge gate. Address its actionable feedback and
-wait for the gate to pass before merging. If its findings require changes,
-return the PR to draft while correcting them, then repeat the affected
-validation and review before requesting the final CodeRabbit result.
+CodeRabbit reviews are opt-in. Request one for substantial or risky changes, as
+defined above, and whenever the user asks; skip it for minor, low-risk changes.
+Once the PR is ready, post `@coderabbitai review` as a PR comment. Agents must
+not add the `coderabbit:review` label, because it makes CodeRabbit review every
+later push.
+
+A requested CodeRabbit review blocks the merge until its valid findings are
+addressed and its review covers the exact final commit. A skipped or
+rate-limited CodeRabbit check is not a review. If its findings require changes,
+return the PR to draft while correcting them, repeat the affected validation and
+review, mark the PR ready, and post the comment again; without the label, pushes
+do not trigger a review. A PR that never requested a review does not wait for
+CodeRabbit.
 
 ## Repo Shape
 
