@@ -31,11 +31,18 @@ const MAX_LISTED_FAILURES: usize = 20;
 // Each path list names a directory before the paths below it.
 
 const CORE_TOKENS: [&str; 7] = ["a", "b", "*", "?", "/", r"\/", "[ab]"];
-const CORE_ENDINGS: [&str; 5] = ["", "/", " ", r"\ ", "/ "];
+// A final `/` followed by a space comes from the `/` token. Adding it as an
+// ending would cost the most time, as directory-only patterns need directories.
+const CORE_ENDINGS: [&str; 4] = ["", "/", " ", r"\ "];
 const CORE_PATHS: &[&str] = &[
     " ", "a", "a ", "a/a", "a/a/a", "a/a/a/b", "a/ab", "a/b", "a/b ", "a/c", r"a\", r"a\/b", "aa",
     "ab", "ab ", "ab/a", "ab/a/b", "aba", "b", "b/a", "b/a/b", "b/ab", "ba", "c", "c/a",
 ];
+
+/// Whole path segments with the separator after them. They reach patterns such
+/// as `a/**/b`, which take more tokens than the core family allows.
+const LEADING_SEGMENTS: [&str; 7] = ["a/", "b/", "*/", "**/", r"a\/", r"b\/", r"*\/"];
+const FINAL_SEGMENTS: [&str; 4] = ["a", "b", "*", "**"];
 
 /// `[` also assembles bracket expressions from the tokens after it. `[/a/]`
 /// has a whole path segment between its slashes, which pruning must not read
@@ -64,8 +71,8 @@ const SYNTAX_TOKENS: [&str; 20] = [
 ];
 const BRACKET_MEMBERS: [&str; 10] = ["a", "c", "-", "]", "!", "^", "[", ":", "/", "[:digit:]"];
 const SYNTAX_PATHS: &[&str] = &[
-    " ", " a", "!", "#", "#a", "*", "*a", "-", "-a", "1", ":", "[", "[a", "[a]", r"\", r"\a", "]",
-    "]a", "^", "a", "a ", "a a", "a*", "a-", "a/*", "a/-", "a/[", r"a/\", "a/]", "a/a", "a/b",
+    " ", " a", "!", "#", "#a", "*", "*a", "-", "-a", "1", ":", "A", "[", "[a", "[a]", r"\", r"\a",
+    "]", "]a", "^", "a", "a ", "a a", "a*", "a-", "a/*", "a/-", "a/[", r"a/\", "a/]", "a/a", "a/b",
     "a/b/a", "a/é", "a[", r"a\", "a]", "aa", "aaa", "ab", "aé", "b", "b/a", "b/b", "ba", "c", "é",
     "é/a", "éa",
 ];
@@ -130,6 +137,23 @@ fn core_family(max_tokens: usize, expected: Counts) -> Family {
 
     Family {
         name: "core",
+        paths: CORE_PATHS,
+        cases: plain_cases(patterns),
+        expected,
+    }
+}
+
+fn segment_family(expected: Counts) -> Family {
+    let patterns = sequences(&LEADING_SEGMENTS, 2)
+        .into_iter()
+        .flat_map(|leading| FINAL_SEGMENTS.map(|last| format!("{leading}{last}")))
+        .flat_map(|pattern| {
+            [("", ""), ("/", ""), ("", "/"), ("/", "/")]
+                .map(|(anchor, ending)| format!("{anchor}{pattern}{ending}"))
+        });
+
+    Family {
+        name: "segment",
         paths: CORE_PATHS,
         cases: plain_cases(patterns),
         expected,
@@ -377,6 +401,8 @@ fn ask_git(questions: &[Question<'_>]) -> (String, Vec<Vec<Matches>>) {
     }
     let init = ["init", "--quiet", "--template=", "--initial-branch=main"];
     let version = run_git(&home, &repo, &["--version"], Stdio::null());
+    // The test runner shows this for any later failure.
+    println!("comparing with {}", version.trim());
     run_git(&home, &repo, &init, Stdio::null());
     parallel_map(questions, |question| question.write_files(&repo));
 
@@ -581,10 +607,14 @@ fn path_patterns_should_match_as_git_does() {
         core_family(
             4,
             Counts {
-                generated: 13_205,
-                accepted: 10_692,
+                generated: 10_804,
+                accepted: 8_986,
             },
         ),
+        segment_family(Counts {
+            generated: 912,
+            accepted: 912,
+        }),
         syntax_family(Counts {
             generated: 9_438,
             accepted: 8_179,
@@ -602,8 +632,8 @@ fn longer_path_patterns_should_match_as_git_does() {
     assert_families_match_git(&[core_family(
         5,
         Counts {
-            generated: 92_438,
-            accepted: 74_546,
+            generated: 75_631,
+            accepted: 62_654,
         },
     )]);
 }

@@ -63,6 +63,10 @@ slower comparison of longer patterns, which no other task runs:
 mise run test:git-parity
 ```
 
+Most of its time goes into creating small directories. Setting
+`TMPDIR=/dev/shm`, where that is a large enough in-memory file system, makes it
+several times faster.
+
 ### Check
 
 Use once on the intended handoff head for most code changes:
