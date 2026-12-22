@@ -4,6 +4,14 @@ pub(crate) fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
     dunce::canonicalize(path)
 }
 
+/// Canonicalizes a symlink, and fails when opening it would. On macOS,
+/// canonicalizing alone accepts a link to a regular file whose text ends in a
+/// separator.
+pub(crate) fn canonicalize_link(link: &Path) -> std::io::Result<PathBuf> {
+    std::fs::metadata(link)?;
+    canonicalize(link)
+}
+
 pub(crate) fn normalize_maybe_existing(path: &Path) -> std::io::Result<PathBuf> {
     match canonicalize(path) {
         Ok(path) => return Ok(path),

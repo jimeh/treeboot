@@ -1428,7 +1428,7 @@ fn validate_source_symlink_path(
     })?;
 
     if metadata.file_type().is_symlink() {
-        let target = normalize_existing(path).map_err(|source| {
+        let target = paths::canonicalize_link(path).map_err(|source| {
             file_plan_error(
                 origin,
                 Some(operation.declaration),

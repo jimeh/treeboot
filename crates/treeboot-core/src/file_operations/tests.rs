@@ -2905,6 +2905,44 @@ fn apply_file_operations_should_reject_sync_source_symlink_text_change_before_re
 }
 
 #[test]
+fn apply_file_operations_should_reject_source_symlink_that_stops_resolving_before_apply() {
+    let (root, worktree) = temp_workspace("preserved-symlink-stops-resolving");
+    let source_dir = root.join("shared");
+    let target_dir = worktree.join("nested/shared");
+    fs::create_dir_all(&source_dir).expect("source dir should be created");
+    fs::create_dir_all(&target_dir).expect("target dir should be created");
+    fs::write(source_dir.join("config"), "value\n").expect("source should be written");
+    fs::write(target_dir.join("link"), "keep\n").expect("target should be written");
+    symlink_file("config", source_dir.join("link")).expect("source symlink should be created");
+    let plan = validated_file_plan(
+        FileOperationKind::Sync,
+        &root,
+        &worktree,
+        "shared/link",
+        "nested/shared/link",
+    );
+    // The rewritten text stays the same, but the separator breaks the source.
+    let mut reporter = SourceSymlinkMutationReporter::point_inside(
+        source_dir.join("link"),
+        PathBuf::from("config").join(""),
+    );
+
+    let error = apply_file_operations(&plan, FileApplyOptions::default(), &mut reporter)
+        .expect_err("a broken source symlink should fail before target replacement");
+
+    assert!(
+        error
+            .to_string()
+            .contains(&source_dir.join("link").display().to_string()),
+        "unexpected error: {error}"
+    );
+    assert_eq!(
+        fs::read_to_string(target_dir.join("link")).expect("target file should remain readable"),
+        "keep\n"
+    );
+}
+
+#[test]
 fn apply_file_operations_should_warn_for_preserved_symlink_to_uncopied_target() {
     let (root, worktree) = temp_workspace("preserved-symlink-warning");
     let source_dir = root.join("shared");
