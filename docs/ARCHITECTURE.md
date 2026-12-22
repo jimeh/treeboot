@@ -525,9 +525,25 @@ group; verbose mode reports the concrete action stream.
 - Prunes directories that cannot contain include matches through
   `path_filter.rs` viability checks; unanchored include patterns fall back to
   the conservative full walk.
+- Passes each directory's ignored state down to its children, because
+  `PathIgnoreRules::is_ignored` falls back to the parent's state when no pattern
+  matches a path itself. The symlink validation walk in `validation.rs` and the
+  include scan in `path_filter.rs` do the same.
+- Traverses ignored source directories only when a `!` rule could re-include
+  something below them, and creates or repairs nothing for the directories
+  themselves. Before planning the first in-scope child of an ignored directory,
+  it checks that directory's target chain below the operation target for
+  symlinks and non-directories.
 - Plans symlink creation and replacement separately.
-- Plans sync delete actions for target-only paths. Delete planning stays
-  include-unaware because validation rejects `include` with `delete = true`.
+- Plans sync delete actions for target-only paths, giving each target directory
+  exactly one owner so that no deletion is planned twice. The source walk starts
+  a target walk in each source directory that is not ignored and whose target
+  already exists, after planning its children and before repairing its metadata.
+  That target walk descends into ignored directories when a `!` rule exists, and
+  into directories without a source directory at the same path. It leaves
+  directories that are not ignored and exist on both sides to the source walk.
+- Keeps delete planning include-unaware because validation rejects `include`
+  with `delete = true`.
 - Delegates grouped action summaries and cross-action warning aggregation to
   `file_actions.rs`.
 - Delegates filesystem inspection and comparison helpers to `file_system.rs`.

@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::path::Path;
 
+use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
 /// A pattern list that failed to compile, tagged with the entry that failed.
@@ -78,8 +79,15 @@ impl PathIgnoreRules {
         self.has_negation
     }
 
-    pub(crate) fn is_ignored(&self, relative: &Path, is_dir: bool) -> bool {
-        self.matcher.matched(relative, is_dir).is_ignore()
+    /// Returns whether `relative` is ignored. Without a pattern that matches the
+    /// path itself, it is ignored exactly when its parent directory is, so every
+    /// walk has to pass down what it learned about the directory it is in.
+    pub(crate) fn is_ignored(&self, relative: &Path, is_dir: bool, parent_ignored: bool) -> bool {
+        match self.matcher.matched(relative, is_dir) {
+            Match::Ignore(_) => true,
+            Match::Whitelist(_) => false,
+            Match::None => parent_ignored,
+        }
     }
 }
 
@@ -891,13 +899,15 @@ fn utf8_components(relative: &Path) -> Option<Vec<&str>> {
 /// ancestors would leave empty scaffold directories. Read errors are
 /// conservatively treated as containing matches so planning surfaces them
 /// with proper operation context.
+///
+/// `dir_path` itself must not be ignored.
 pub(crate) fn subtree_contains_included(
     source_root: &Path,
     dir_path: &Path,
     include: &PathIncludeRules,
     ignore: Option<&PathIgnoreRules>,
 ) -> bool {
-    subtree_contains_in_scope(source_root, dir_path, include, ignore, false)
+    subtree_contains_in_scope(source_root, dir_path, include, ignore, false, false)
 }
 
 fn subtree_contains_in_scope(
@@ -906,6 +916,7 @@ fn subtree_contains_in_scope(
     include: &PathIncludeRules,
     ignore: Option<&PathIgnoreRules>,
     ancestor_included: bool,
+    dir_ignored: bool,
 ) -> bool {
     let Ok(entries) = std::fs::read_dir(dir_path) else {
         return true;
@@ -924,7 +935,7 @@ fn subtree_contains_in_scope(
         };
         let is_dir = file_type.is_dir();
         let included = ancestor_included || include.is_included(relative, is_dir);
-        let ignored = ignore.is_some_and(|rules| rules.is_ignored(relative, is_dir));
+        let ignored = ignore.is_some_and(|rules| rules.is_ignored(relative, is_dir, dir_ignored));
 
         if included && !ignored {
             return true;
@@ -939,7 +950,7 @@ fn subtree_contains_in_scope(
             continue;
         }
 
-        if subtree_contains_in_scope(source_root, &path, include, ignore, included) {
+        if subtree_contains_in_scope(source_root, &path, include, ignore, included, ignored) {
             return true;
         }
     }
@@ -998,8 +1009,8 @@ mod tests {
     fn path_ignore_rules_should_match_nested_vendor_descendants() {
         let rules = rules(&["**/vendor/**"]);
 
-        assert!(rules.is_ignored(Path::new("packages/vendor/file"), false));
-        assert!(!rules.is_ignored(Path::new("packages/src/file"), false));
+        assert!(rules.is_ignored(Path::new("packages/vendor/file"), false, false));
+        assert!(!rules.is_ignored(Path::new("packages/src/file"), false, false));
     }
 
     #[test]
@@ -1007,8 +1018,45 @@ mod tests {
         let rules = rules(&["**/vendor/**", "!**/vendor/keep/**"]);
 
         assert!(rules.has_negation());
-        assert!(rules.is_ignored(Path::new("vendor/drop/file"), false));
-        assert!(!rules.is_ignored(Path::new("vendor/keep/file"), false));
+        assert!(rules.is_ignored(Path::new("vendor/drop/file"), false, false));
+        assert!(!rules.is_ignored(Path::new("vendor/keep/file"), false, false));
+    }
+
+    #[test]
+    fn path_ignore_rules_should_inherit_from_parent_without_matching_pattern() {
+        let rules = rules(&["vendor", "!vendor/keep", "vendor/keep/tmp", "!last", "last"]);
+
+        for (path, parent_ignored, expected) in [
+            ("other", false, false),
+            ("other", true, true),
+            // A match decides whatever the parent is.
+            ("vendor", false, true),
+            ("vendor/keep", true, false),
+            ("vendor/keep/tmp", false, true),
+            // The later of two matching patterns wins.
+            ("last", false, true),
+        ] {
+            assert_eq!(
+                rules.is_ignored(Path::new(path), false, parent_ignored),
+                expected,
+                "`{path}` with parent_ignored={parent_ignored}"
+            );
+        }
+
+        // Passed down one directory at a time, as every walk does.
+        for (path, expected) in [
+            ("vendor/drop/file", true),
+            ("vendor/keep/nested/file", false),
+            ("vendor/keep/tmp/file", true),
+        ] {
+            let path = Path::new(path);
+            let mut parents = path.ancestors().collect::<Vec<_>>();
+            parents.pop();
+            let ignored = parents.iter().rev().fold(false, |ignored, parent| {
+                rules.is_ignored(parent, *parent != path, ignored)
+            });
+            assert_eq!(ignored, expected, "`{}`", path.display());
+        }
     }
 
     #[test]
@@ -1019,32 +1067,32 @@ mod tests {
             "**/vendor/keep/tmp/**",
         ]);
 
-        assert!(!rules.is_ignored(Path::new("vendor/keep/file"), false));
-        assert!(rules.is_ignored(Path::new("vendor/keep/tmp/file"), false));
+        assert!(!rules.is_ignored(Path::new("vendor/keep/file"), false, false));
+        assert!(rules.is_ignored(Path::new("vendor/keep/tmp/file"), false, false));
     }
 
     #[test]
     fn path_ignore_rules_should_respect_directory_only_patterns() {
         let rules = rules(&["cache/"]);
 
-        assert!(rules.is_ignored(Path::new("cache"), true));
-        assert!(!rules.is_ignored(Path::new("cache"), false));
+        assert!(rules.is_ignored(Path::new("cache"), true, false));
+        assert!(!rules.is_ignored(Path::new("cache"), false, false));
     }
 
     #[test]
     fn path_ignore_rules_should_accept_comments_and_blank_patterns() {
         let rules = rules(&["# comment", "", "tmp"]);
 
-        assert!(!rules.is_ignored(Path::new("comment"), false));
-        assert!(rules.is_ignored(Path::new("tmp"), false));
+        assert!(!rules.is_ignored(Path::new("comment"), false, false));
+        assert!(rules.is_ignored(Path::new("tmp"), false, false));
     }
 
     #[test]
     fn path_ignore_rules_should_match_escaped_comment_and_negation_prefixes() {
         let rules = rules(&[r"\#literal", r"\!literal"]);
 
-        assert!(rules.is_ignored(Path::new("#literal"), false));
-        assert!(rules.is_ignored(Path::new("!literal"), false));
+        assert!(rules.is_ignored(Path::new("#literal"), false, false));
+        assert!(rules.is_ignored(Path::new("!literal"), false, false));
         assert!(!rules.has_negation());
     }
 
@@ -1282,37 +1330,37 @@ mod tests {
     fn path_rules_should_match_posix_classes_without_crossing_separators() {
         let rules = rules(&["item[[:digit:]].txt", "/a[!x]c", "/d[[:punct:]]e"]);
 
-        assert!(rules.is_ignored(Path::new("item7.txt"), false));
-        assert!(!rules.is_ignored(Path::new("itemx.txt"), false));
-        assert!(rules.is_ignored(Path::new("abc"), false));
-        assert!(!rules.is_ignored(Path::new("axc"), false));
-        assert!(!rules.is_ignored(Path::new("a/c"), false));
-        assert!(rules.is_ignored(Path::new("d-e"), false));
-        assert!(!rules.is_ignored(Path::new("d/e"), false));
+        assert!(rules.is_ignored(Path::new("item7.txt"), false, false));
+        assert!(!rules.is_ignored(Path::new("itemx.txt"), false, false));
+        assert!(rules.is_ignored(Path::new("abc"), false, false));
+        assert!(!rules.is_ignored(Path::new("axc"), false, false));
+        assert!(!rules.is_ignored(Path::new("a/c"), false, false));
+        assert!(rules.is_ignored(Path::new("d-e"), false, false));
+        assert!(!rules.is_ignored(Path::new("d/e"), false, false));
     }
 
     #[test]
     fn path_rules_should_read_trailing_dash_members_as_git_does() {
         let rules = rules(&["/x[[:digit:]-]", "/y[a-c-]", "/z[A-[:digit:]]"]);
 
-        assert!(rules.is_ignored(Path::new("x5"), false));
-        assert!(rules.is_ignored(Path::new("x-"), false));
-        assert!(!rules.is_ignored(Path::new("xa"), false));
-        assert!(rules.is_ignored(Path::new("yb"), false));
-        assert!(rules.is_ignored(Path::new("y-"), false));
-        assert!(!rules.is_ignored(Path::new("yd"), false));
-        assert!(rules.is_ignored(Path::new("z:]"), false));
-        assert!(!rules.is_ignored(Path::new("z5]"), false));
+        assert!(rules.is_ignored(Path::new("x5"), false, false));
+        assert!(rules.is_ignored(Path::new("x-"), false, false));
+        assert!(!rules.is_ignored(Path::new("xa"), false, false));
+        assert!(rules.is_ignored(Path::new("yb"), false, false));
+        assert!(rules.is_ignored(Path::new("y-"), false, false));
+        assert!(!rules.is_ignored(Path::new("yd"), false, false));
+        assert!(rules.is_ignored(Path::new("z:]"), false, false));
+        assert!(!rules.is_ignored(Path::new("z5]"), false, false));
     }
 
     #[test]
     fn path_rules_should_match_one_utf8_byte_per_wildcard_or_bracket() {
         let rules = rules(&["/d??", "/b?", "/a[^x]?", "/c[^x]"]);
 
-        assert!(rules.is_ignored(Path::new("dé"), false));
-        assert!(!rules.is_ignored(Path::new("bé"), false));
-        assert!(rules.is_ignored(Path::new("aé"), false));
-        assert!(!rules.is_ignored(Path::new("cé"), false));
+        assert!(rules.is_ignored(Path::new("dé"), false, false));
+        assert!(!rules.is_ignored(Path::new("bé"), false, false));
+        assert!(rules.is_ignored(Path::new("aé"), false, false));
+        assert!(!rules.is_ignored(Path::new("cé"), false, false));
     }
 
     #[cfg(unix)]
@@ -1325,8 +1373,8 @@ mod tests {
         // bytes of U+FFFD, and neither pattern would match.
         let rules = rules(&["/n?", "/k[!x]?"]);
 
-        assert!(rules.is_ignored(Path::new(OsStr::from_bytes(b"n\xff")), false));
-        assert!(rules.is_ignored(Path::new(OsStr::from_bytes(b"k\xff\xfe")), false));
+        assert!(rules.is_ignored(Path::new(OsStr::from_bytes(b"n\xff")), false, false));
+        assert!(rules.is_ignored(Path::new(OsStr::from_bytes(b"k\xff\xfe")), false, false));
     }
 
     #[test]
@@ -1367,7 +1415,7 @@ mod tests {
             for byte in (0x01..=0x7f_u8).filter(|&byte| !is_separator(byte)) {
                 let path = String::from_utf8(vec![b'x', byte]).expect("ASCII is UTF-8");
                 assert_eq!(
-                    rules.is_ignored(Path::new(&path), false),
+                    rules.is_ignored(Path::new(&path), false, false),
                     members.contains(&byte),
                     "`[:{name}:]` membership of byte {byte:#04x}"
                 );
@@ -1378,18 +1426,18 @@ mod tests {
     #[test]
     fn path_rules_should_keep_trailing_tabs_and_ignore_bare_negation() {
         let tab = rules(&["guard\t"]);
-        assert!(!tab.is_ignored(Path::new("guard"), false));
-        assert!(tab.is_ignored(Path::new("guard\t"), false));
+        assert!(!tab.is_ignored(Path::new("guard"), false, false));
+        assert!(tab.is_ignored(Path::new("guard\t"), false, false));
 
         let carriage_return = rules(&["guard\r"]);
-        assert!(!carriage_return.is_ignored(Path::new("guard"), false));
-        assert!(carriage_return.is_ignored(Path::new("guard\r"), false));
+        assert!(!carriage_return.is_ignored(Path::new("guard"), false, false));
+        assert!(carriage_return.is_ignored(Path::new("guard\r"), false, false));
 
         let space = rules(&["guard "]);
-        assert!(space.is_ignored(Path::new("guard"), false));
+        assert!(space.is_ignored(Path::new("guard"), false, false));
 
         let bare_negation = rules(&["*.log", "!"]);
-        assert!(bare_negation.is_ignored(Path::new("app.log"), false));
+        assert!(bare_negation.is_ignored(Path::new("app.log"), false, false));
         assert!(!bare_negation.has_negation());
     }
 
@@ -1572,31 +1620,31 @@ mod tests {
     #[test]
     fn brace_groups_should_match_as_their_expansions() {
         let expanded = rules(&["*.{log,tmp}", "/{a,b}/", "x[{,]{c,d}"]);
-        assert!(expanded.is_ignored(Path::new("app.log"), false));
-        assert!(expanded.is_ignored(Path::new("nested/app.tmp"), false));
-        assert!(!expanded.is_ignored(Path::new("app.txt"), false));
-        assert!(!expanded.is_ignored(Path::new("app.{log,tmp}"), false));
-        assert!(expanded.is_ignored(Path::new("a"), true));
-        assert!(!expanded.is_ignored(Path::new("a"), false));
-        assert!(!expanded.is_ignored(Path::new("nested/b"), true));
-        assert!(expanded.is_ignored(Path::new("x{c"), false));
-        assert!(expanded.is_ignored(Path::new("x,d"), false));
-        assert!(!expanded.is_ignored(Path::new("xc"), false));
+        assert!(expanded.is_ignored(Path::new("app.log"), false, false));
+        assert!(expanded.is_ignored(Path::new("nested/app.tmp"), false, false));
+        assert!(!expanded.is_ignored(Path::new("app.txt"), false, false));
+        assert!(!expanded.is_ignored(Path::new("app.{log,tmp}"), false, false));
+        assert!(expanded.is_ignored(Path::new("a"), true, false));
+        assert!(!expanded.is_ignored(Path::new("a"), false, false));
+        assert!(!expanded.is_ignored(Path::new("nested/b"), true, false));
+        assert!(expanded.is_ignored(Path::new("x{c"), false, false));
+        assert!(expanded.is_ignored(Path::new("x,d"), false, false));
+        assert!(!expanded.is_ignored(Path::new("xc"), false, false));
 
         let escaped = rules(&[r"\{a\,b\}"]);
-        assert!(escaped.is_ignored(Path::new("{a,b}"), false));
-        assert!(!escaped.is_ignored(Path::new("a"), false));
+        assert!(escaped.is_ignored(Path::new("{a,b}"), false, false));
+        assert!(!escaped.is_ignored(Path::new("a"), false, false));
 
         let literal_comma = rules(&[r"{a\,b,c}"]);
-        assert!(literal_comma.is_ignored(Path::new("a,b"), false));
-        assert!(literal_comma.is_ignored(Path::new("c"), false));
-        assert!(!literal_comma.is_ignored(Path::new("a"), false));
+        assert!(literal_comma.is_ignored(Path::new("a,b"), false, false));
+        assert!(literal_comma.is_ignored(Path::new("c"), false, false));
+        assert!(!literal_comma.is_ignored(Path::new("a"), false, false));
 
         let negated = rules(&["*", "!{a,ab}"]);
         assert!(negated.has_negation());
-        assert!(!negated.is_ignored(Path::new("a"), false));
-        assert!(!negated.is_ignored(Path::new("ab"), false));
-        assert!(negated.is_ignored(Path::new("b"), false));
+        assert!(!negated.is_ignored(Path::new("a"), false, false));
+        assert!(!negated.is_ignored(Path::new("ab"), false, false));
+        assert!(negated.is_ignored(Path::new("b"), false, false));
     }
 
     #[test]
@@ -1607,17 +1655,17 @@ mod tests {
 
         let literal = rules(&["{!a,#b,c  }"]);
         assert!(!literal.has_negation());
-        assert!(literal.is_ignored(Path::new("!a"), false));
-        assert!(literal.is_ignored(Path::new("#b"), false));
-        assert!(literal.is_ignored(Path::new("c  "), false));
-        assert!(!literal.is_ignored(Path::new("a"), false));
-        assert!(!literal.is_ignored(Path::new("c"), false));
-        assert!(!literal.is_ignored(Path::new("c "), false));
+        assert!(literal.is_ignored(Path::new("!a"), false, false));
+        assert!(literal.is_ignored(Path::new("#b"), false, false));
+        assert!(literal.is_ignored(Path::new("c  "), false, false));
+        assert!(!literal.is_ignored(Path::new("a"), false, false));
+        assert!(!literal.is_ignored(Path::new("c"), false, false));
+        assert!(!literal.is_ignored(Path::new("c "), false, false));
 
         // The entry's own trailing spaces are trimmed before expansion.
         let trimmed = rules(&["{a,b}  "]);
-        assert!(trimmed.is_ignored(Path::new("a"), false));
-        assert!(!trimmed.is_ignored(Path::new("a  "), false));
+        assert!(trimmed.is_ignored(Path::new("a"), false, false));
+        assert!(!trimmed.is_ignored(Path::new("a  "), false, false));
     }
 
     /// Returns whether a `\` in `line` directly precedes or follows a `*`.
@@ -1655,11 +1703,11 @@ mod tests {
     #[test]
     fn brace_alternative_trailing_space_should_not_make_star_runs_recursive() {
         let rules = rules(&["/x/**{ ,z}"]);
-        assert!(rules.is_ignored(Path::new("x/keep "), false));
-        assert!(rules.is_ignored(Path::new("x/z"), false));
-        assert!(!rules.is_ignored(Path::new("x/dir/ "), false));
-        assert!(!rules.is_ignored(Path::new("x/dir/z"), false));
-        assert!(!rules.is_ignored(Path::new("x/keep"), false));
+        assert!(rules.is_ignored(Path::new("x/keep "), false, false));
+        assert!(rules.is_ignored(Path::new("x/z"), false, false));
+        assert!(!rules.is_ignored(Path::new("x/dir/ "), false, false));
+        assert!(!rules.is_ignored(Path::new("x/dir/z"), false, false));
+        assert!(!rules.is_ignored(Path::new("x/keep"), false, false));
     }
 
     #[test]
@@ -1811,12 +1859,12 @@ mod tests {
     #[test]
     fn path_patterns_should_match_accepted_star_runs_as_git_does() {
         let rules = rules(&["x/**/b", "**.log", "/y/a**b"]);
-        assert!(rules.is_ignored(Path::new("x/b"), false));
-        assert!(rules.is_ignored(Path::new("x/a/c/b"), false));
-        assert!(rules.is_ignored(Path::new("nested/app.log"), false));
-        assert!(rules.is_ignored(Path::new("y/ab"), false));
-        assert!(rules.is_ignored(Path::new("y/aXb"), false));
-        assert!(!rules.is_ignored(Path::new("y/a/b"), false));
+        assert!(rules.is_ignored(Path::new("x/b"), false, false));
+        assert!(rules.is_ignored(Path::new("x/a/c/b"), false, false));
+        assert!(rules.is_ignored(Path::new("nested/app.log"), false, false));
+        assert!(rules.is_ignored(Path::new("y/ab"), false, false));
+        assert!(rules.is_ignored(Path::new("y/aXb"), false, false));
+        assert!(!rules.is_ignored(Path::new("y/a/b"), false, false));
     }
 
     #[test]

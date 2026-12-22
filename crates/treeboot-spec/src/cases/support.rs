@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -467,6 +468,53 @@ pub(crate) fn git_worktree() -> GitWorktree {
 
 pub(crate) fn write_file(path: &Path, content: &str) {
     std::fs::write(path, content).expect("file should be written");
+}
+
+/// Creates each entry below `root` with its missing parents. A path ending in
+/// `/` is a directory, and any other path is a file with the given content.
+pub(crate) fn write_tree(root: &Path, entries: &[(&str, &str)]) {
+    for (relative, content) in entries {
+        let path = root.join(relative);
+        if relative.ends_with('/') {
+            std::fs::create_dir_all(&path).expect("directory should be created");
+        } else {
+            std::fs::create_dir_all(path.parent().expect("file should have a parent"))
+                .expect("parent directory should be created");
+            write_file(&path, content);
+        }
+    }
+}
+
+/// Asserts that `root` holds exactly `expected`, in the form [`write_tree`]
+/// takes, with every directory listed. A symlink is listed as `name@` with an
+/// empty content and is not followed.
+#[track_caller]
+pub(crate) fn assert_tree(root: &Path, expected: &[(&str, &str)]) {
+    let mut actual = BTreeMap::new();
+    read_tree(root, "", &mut actual);
+    let expected = expected
+        .iter()
+        .map(|(path, content)| ((*path).to_owned(), (*content).to_owned()))
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(actual, expected, "tree below {}", root.display());
+}
+
+fn read_tree(directory: &Path, prefix: &str, entries: &mut BTreeMap<String, String>) {
+    for entry in std::fs::read_dir(directory).expect("directory should be readable") {
+        let entry = entry.expect("directory entry should be readable");
+        let name = format!("{prefix}{}", entry.file_name().display());
+        let file_type = entry.file_type().expect("file type should be readable");
+        if file_type.is_symlink() {
+            entries.insert(format!("{name}@"), String::new());
+        } else if file_type.is_dir() {
+            let name = format!("{name}/");
+            read_tree(&entry.path(), &name, entries);
+            entries.insert(name, String::new());
+        } else {
+            let content = std::fs::read_to_string(entry.path()).expect("file should be readable");
+            entries.insert(name, content);
+        }
+    }
 }
 
 #[cfg(unix)]

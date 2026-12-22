@@ -5,8 +5,8 @@ use crate::file_actions::{
     FileAction, MetadataPolicy, MetadataTarget, PlannedFileOperationActions,
 };
 use crate::file_system::{
-    conflict, file_sync_changed, maybe_metadata, metadata, metadata_drifted, preserved_source_link,
-    raw_source_path, relative_path,
+    conflict, ensure_target_ancestors, file_sync_changed, maybe_metadata, metadata,
+    metadata_drifted, preserved_source_link, raw_source_path, relative_path,
 };
 use crate::path_filter::{
     PathIgnoreRules, PathIncludeRules, PatternListError, invalid_include_pattern,
@@ -33,6 +33,20 @@ struct CopyEntry<'a> {
     /// Whether this entry passes the include gate, either directly or through
     /// an included ancestor. Always true when no include rules are active.
     included: bool,
+    /// Whether ignore rules exclude this entry. Its children inherit this
+    /// unless a pattern matches them.
+    ignored: bool,
+}
+
+/// A real target directory whose entries the target walk checks for deletion.
+#[derive(Debug, Clone, Copy)]
+struct TargetDirectory<'a> {
+    /// The source directory at the same relative path, or `None` when nothing
+    /// below this directory can have a source entry.
+    source_path: Option<&'a Path>,
+    target_path: &'a Path,
+    target: &'a Path,
+    ignored: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -155,6 +169,7 @@ fn plan_tree(
             source: operation.source(),
             target: operation.target(),
             included: false,
+            ignored: false,
         },
         &metadata,
         mode,
@@ -255,6 +270,7 @@ fn plan_tree_directory(
     actions: &mut Vec<FileAction>,
 ) -> Result<()> {
     let mut directory_metadata = None;
+    let mut target_exists = false;
     match maybe_metadata(entry.target_path, operation.operation())? {
         Some(metadata) if metadata.file_type().is_symlink() || metadata.is_file() => {
             return conflict(
@@ -264,6 +280,7 @@ fn plan_tree_directory(
             );
         }
         Some(metadata) if metadata.is_dir() => {
+            target_exists = true;
             if let TreePlanMode::Copy { options } = mode
                 && options.strict
             {
@@ -324,22 +341,27 @@ fn plan_tree_directory(
 
     plan_tree_directory_children(plan, operation, filter, entry, mode, actions)?;
 
+    // Include cannot be combined with sync delete, so delete planning stays
+    // include-unaware.
+    if target_exists && matches!(mode, TreePlanMode::Sync) && operation.delete().unwrap_or(false) {
+        plan_target_deletes(
+            operation,
+            TargetDirectory {
+                source_path: Some(entry.source_path),
+                target_path: entry.target_path,
+                target: entry.target,
+                ignored: entry.ignored,
+            },
+            filter.ignore,
+            actions,
+        )?;
+    }
+
     if let Some(action) = directory_metadata {
         actions.push(action);
     }
 
     Ok(())
-}
-
-fn plan_ignored_tree_directory(
-    plan: &ActionPlan,
-    operation: &PlannedFileOperation,
-    filter: TreeFilterContext<'_>,
-    entry: CopyEntry<'_>,
-    mode: TreePlanMode,
-    actions: &mut Vec<FileAction>,
-) -> Result<()> {
-    plan_tree_directory_children(plan, operation, filter, entry, mode, actions)
 }
 
 fn plan_tree_directory_children(
@@ -351,6 +373,8 @@ fn plan_tree_directory_children(
     actions: &mut Vec<FileAction>,
 ) -> Result<()> {
     let ancestor_included = entry.included;
+    // `plan_tree_directory` has already checked the target of any other entry.
+    let mut target_unchecked = entry.ignored;
     for child in fs::read_dir(entry.source_path).map_err(|source| Error::FileOperationIo {
         operation: operation.operation().as_str(),
         path: entry.source_path.to_path_buf(),
@@ -369,15 +393,17 @@ fn plan_tree_directory_children(
         let child_included =
             ancestor_included || included_source_entry(filter, &child_source_path, &child_metadata);
 
-        if ignored_source_entry(
+        if ignored_entry(
+            filter.ignore,
             filter.source_root_path,
             &child_source_path,
             &child_metadata,
-            filter.ignore,
+            entry.ignored,
         ) {
             // Ignored directories are only traversed for re-included
             // descendants, and only when the include gate could still pass
-            // somewhere underneath.
+            // somewhere underneath. Their own target is not inspected here:
+            // it only matters once a descendant is in scope.
             if child_metadata.is_dir()
                 && filter
                     .ignore
@@ -385,7 +411,7 @@ fn plan_tree_directory_children(
                     .unwrap_or(false)
                 && (child_included || include_viable_dir(filter, &child_source_path))
             {
-                plan_ignored_tree_directory(
+                plan_tree_directory_children(
                     plan,
                     operation,
                     filter,
@@ -395,6 +421,7 @@ fn plan_tree_directory_children(
                         source: &child_source,
                         target: &child_target,
                         included: child_included,
+                        ignored: true,
                     },
                     mode,
                     actions,
@@ -414,6 +441,16 @@ fn plan_tree_directory_children(
             continue;
         }
 
+        if target_unchecked {
+            ensure_target_ancestors(
+                operation.operation(),
+                entry.target_path,
+                operation.target_path(),
+                false,
+            )?;
+            target_unchecked = false;
+        }
+
         plan_tree_entry(
             plan,
             operation,
@@ -424,6 +461,7 @@ fn plan_tree_directory_children(
                 source: &child_source,
                 target: &child_target,
                 included: child_included,
+                ignored: false,
             },
             &child_metadata,
             mode,
@@ -431,25 +469,23 @@ fn plan_tree_directory_children(
         )?;
     }
 
-    if matches!(mode, TreePlanMode::Sync) && operation.delete().unwrap_or(false) {
-        // Only recursive delete planning needs the ignored-preserved flag.
-        // Include cannot be combined with sync delete, so delete planning
-        // stays include-unaware.
-        let _ = plan_sync_deletes(operation, entry, filter.ignore, actions)?;
-    }
-
     Ok(())
 }
 
-fn ignored_source_entry(
-    source_root_path: &Path,
-    source_path: &Path,
-    metadata: &Metadata,
+/// Returns whether `path`, an entry of the source or target tree below
+/// `tree_root_path`, is ignored.
+fn ignored_entry(
     ignore_rules: Option<&PathIgnoreRules>,
+    tree_root_path: &Path,
+    path: &Path,
+    metadata: &Metadata,
+    parent_ignored: bool,
 ) -> bool {
     ignore_rules
-        .zip(source_path.strip_prefix(source_root_path).ok())
-        .is_some_and(|(rules, relative)| rules.is_ignored(relative, metadata.is_dir()))
+        .zip(path.strip_prefix(tree_root_path).ok())
+        .is_some_and(|(rules, relative)| {
+            rules.is_ignored(relative, metadata.is_dir(), parent_ignored)
+        })
 }
 
 fn included_source_entry(
@@ -703,102 +739,89 @@ fn plan_symlink_action(
     }
 }
 
-fn plan_sync_deletes(
+/// Plans the deletion of target-only paths below `directory`, and returns
+/// whether an ignored path below it has to stay.
+///
+/// Every target directory is walked once. `plan_tree_directory` starts a walk in
+/// each existing target of a source directory that is not ignored. That walk
+/// also covers the directories below it that `plan_tree_directory` does not
+/// handle: ignored ones, and those without a source directory at the same path.
+fn plan_target_deletes(
     operation: &PlannedFileOperation,
-    entry: CopyEntry<'_>,
+    directory: TargetDirectory<'_>,
     ignore_rules: Option<&PathIgnoreRules>,
     actions: &mut Vec<FileAction>,
 ) -> Result<bool> {
-    let Some(target_metadata) = maybe_metadata(entry.target_path, operation.operation())? else {
-        return Ok(false);
-    };
-    if !target_metadata.is_dir() {
-        return Ok(false);
-    }
-
+    let has_negation = ignore_rules.is_some_and(PathIgnoreRules::has_negation);
     let mut preserves_ignored = false;
-    for child in fs::read_dir(entry.target_path).map_err(|source| Error::FileOperationIo {
+    for child in fs::read_dir(directory.target_path).map_err(|source| Error::FileOperationIo {
         operation: operation.operation().as_str(),
-        path: entry.target_path.to_path_buf(),
+        path: directory.target_path.to_path_buf(),
         source,
     })? {
         let child = child.map_err(|source| Error::FileOperationIo {
             operation: operation.operation().as_str(),
-            path: entry.target_path.to_path_buf(),
+            path: directory.target_path.to_path_buf(),
             source,
         })?;
         let child_target_path = child.path();
-        let child_source_path = entry.source_path.join(child.file_name());
-        let child_source = entry.source.join(child.file_name());
-        let child_target = entry.target.join(child.file_name());
-        let child_target_metadata = metadata(&child_target_path, operation.operation())?;
-        if ignored_target_entry(
-            operation,
-            &child_target_path,
-            &child_target_metadata,
+        let child_target = directory.target.join(child.file_name());
+        let child_metadata = metadata(&child_target_path, operation.operation())?;
+        let child_ignored = ignored_entry(
             ignore_rules,
-        ) {
-            preserves_ignored = true;
-            if child_target_metadata.is_dir()
-                && ignore_rules
-                    .map(PathIgnoreRules::has_negation)
-                    .unwrap_or(false)
-            {
-                let _ = plan_sync_deletes(
-                    operation,
-                    CopyEntry {
-                        source_path: &child_source_path,
-                        target_path: &child_target_path,
-                        source: &child_source,
-                        target: &child_target,
-                        included: entry.included,
-                    },
-                    ignore_rules,
-                    actions,
-                )?;
+            operation.target_path(),
+            &child_target_path,
+            &child_metadata,
+            directory.ignored,
+        );
+        preserves_ignored |= child_ignored;
+        // An ignored path stays, and without a negation so does everything
+        // below it.
+        if child_ignored && !(child_metadata.is_dir() && has_negation) {
+            continue;
+        }
+
+        let child_source_path = directory
+            .source_path
+            .map(|source_path| source_path.join(child.file_name()));
+        let child_source_metadata = child_source_path
+            .as_deref()
+            .map(|path| maybe_metadata(path, operation.operation()))
+            .transpose()?
+            .flatten();
+        let source_is_dir = child_source_metadata.as_ref().is_some_and(Metadata::is_dir);
+        let child_directory = TargetDirectory {
+            source_path: child_source_path.as_deref().filter(|_| source_is_dir),
+            target_path: &child_target_path,
+            target: &child_target,
+            ignored: child_ignored,
+        };
+
+        if child_ignored || child_source_metadata.is_some() {
+            let walked_by_source = source_is_dir && !child_ignored;
+            if child_metadata.is_dir() && !walked_by_source {
+                plan_target_deletes(operation, child_directory, ignore_rules, actions)?;
             }
             continue;
         }
-        if maybe_metadata(&child_source_path, operation.operation())?.is_none() {
-            if child_target_metadata.is_dir() && ignore_rules.is_some() {
-                let mut child_actions = Vec::new();
-                let child_preserves_ignored = plan_sync_deletes(
-                    operation,
-                    CopyEntry {
-                        source_path: &child_source_path,
-                        target_path: &child_target_path,
-                        source: &child_source,
-                        target: &child_target,
-                        included: entry.included,
-                    },
-                    ignore_rules,
-                    &mut child_actions,
-                )?;
-                if child_preserves_ignored {
-                    preserves_ignored = true;
-                    actions.extend(child_actions);
-                    continue;
-                }
+
+        // The child is target-only. It goes as a whole unless something ignored
+        // below it has to stay.
+        if child_metadata.is_dir() && ignore_rules.is_some() {
+            let mut child_actions = Vec::new();
+            if plan_target_deletes(operation, child_directory, ignore_rules, &mut child_actions)? {
+                preserves_ignored = true;
+                actions.extend(child_actions);
+                continue;
             }
-            actions.push(FileAction::Delete {
-                target: child_target,
-                target_path: child_target_path,
-            });
         }
+        actions.push(FileAction::Delete {
+            target: child_target,
+            target_path: child_target_path,
+        });
     }
 
     Ok(preserves_ignored)
-}
-
-fn ignored_target_entry(
-    operation: &PlannedFileOperation,
-    target_path: &Path,
-    metadata: &Metadata,
-    ignore_rules: Option<&PathIgnoreRules>,
-) -> bool {
-    ignore_rules
-        .zip(target_path.strip_prefix(operation.target_path()).ok())
-        .is_some_and(|(rules, relative)| rules.is_ignored(relative, metadata.is_dir()))
 }
 
 #[cfg(test)]
