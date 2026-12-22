@@ -2173,7 +2173,7 @@ target parent of a re-included path must be a real directory; see
 below it puts no requirement on the type of its target path: a file, symlink, or
 directory there stays and is not an error. When a `!` pattern is present, a
 failure to read an ignored directory that treeboot traverses, in the source or,
-for sync with `delete = true`, in the target, may be an operation failure.
+for sync with `delete = true`, in the target, may produce an error.
 
 For directory sync with `delete = true`, ignore rules also apply to target paths
 by evaluating the same operation-relative path under the sync target. Ignored

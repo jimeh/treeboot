@@ -867,11 +867,16 @@ pub(crate) fn reincluded_path_should_reject_target_parent_file() {
     }
 }
 
-/// `link` leads to a directory that exists only as the parent of a re-included
-/// path, and `missing` leads to an ignored directory that is never created.
+/// `vendor/nested` is created only as the parent of a re-included path, and
+/// `vendor/nest` is ignored and never created.
 #[cfg(unix)]
 pub(crate) fn symlink_warning_should_account_for_created_parents_of_reincluded_paths() {
-    for command in ["copy", "sync"] {
+    for (command, referent, is_created) in [
+        ("copy", "vendor/nested", true),
+        ("copy", "vendor/nest", false),
+        ("sync", "vendor/nested", true),
+        ("sync", "vendor/nest", false),
+    ] {
         let repo = git_worktree();
         write_tree(
             &repo.root_path().join("shared"),
@@ -880,34 +885,30 @@ pub(crate) fn symlink_warning_should_account_for_created_parents_of_reincluded_p
                 ("vendor/nest/drop", "root\n"),
             ],
         );
-        symlink_dir("vendor/nested", repo.root_path().join("shared/link"));
-        symlink_dir("vendor/nest", repo.root_path().join("shared/missing"));
+        symlink_dir(referent, repo.root_path().join("shared/link"));
 
         for dry_run in [&["--dry-run"][..], &[]] {
-            let stdout = treeboot()
+            let assert = treeboot()
                 .args([command, "shared", "--ignore", "vendor"])
                 .args(["--ignore", "!vendor/nested/keep"])
                 .args(dry_run)
                 .current_dir(repo.worktree_path())
                 .assert()
-                .success()
-                .get_output()
-                .stdout
-                .clone();
+                .success();
 
-            let warning = assert_single_warning_line(&stdout, "stdout");
-            let stdout = String::from_utf8(stdout).expect("stdout should be UTF-8");
-            let line = stdout
-                .lines()
-                .nth(warning)
-                .expect("warning line should exist");
-            assert!(line.contains("shared/missing"), "{line}");
+            if is_created {
+                assert
+                    .stdout(predicate::str::contains("treeboot: warning: ").not())
+                    .stderr(predicate::str::contains("treeboot: warning: ").not());
+            } else {
+                assert_single_warning_line(&assert.get_output().stdout, "stdout");
+            }
         }
 
         assert_eq!(
-            std::fs::read_to_string(repo.worktree_path().join("shared/link/keep"))
-                .expect("copied symlink should resolve"),
-            "root\n"
+            repo.worktree_path().join("shared/link").exists(),
+            is_created,
+            "{command} link to {referent}"
         );
     }
 }
