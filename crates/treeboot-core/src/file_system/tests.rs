@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -448,34 +448,97 @@ fn relative_path_should_lead_from_one_path_to_the_other() {
 }
 
 #[test]
-fn copy_should_use_the_file_that_was_checked() {
+fn copy_should_use_content_and_metadata_of_the_open_file() {
     let temp = tempfile::TempDir::new().expect("tempdir should be created");
-    let root = temp.path().join("root");
-    let worktree = temp.path().join("worktree");
-    fs::create_dir_all(&root).expect("root should be created");
-    fs::create_dir_all(&worktree).expect("worktree should be created");
-    let source = root.join("source");
+    let source = temp.path().join("source");
     fs::write(&source, "checked").expect("source should be written");
+    let changed = UNIX_EPOCH + Duration::from_secs(1_100_000_000);
 
-    let source_file = open_source_file(FileOperationKind::Copy, &source, Some(&root))
+    let checked = ensure_source_file_safe(FileOperationKind::Copy, &source, Some(temp.path()))
+        .expect("source should be accepted");
+    // The same file, so its metadata is read when it is opened.
+    set_file_times(&source, FileTimes::new().set_modified(changed))
+        .expect("source mtime should be set");
+    let source_file = open_checked_source_file(FileOperationKind::Copy, &source, checked)
         .expect("source should open");
-    fs::rename(&source, root.join("moved")).expect("source should move");
+    fs::rename(&source, temp.path().join("moved")).expect("source should move");
     fs::write(&source, "swapped").expect("source should be replaced");
-    let target = worktree.join("target");
+    let target = temp.path().join("target");
     copy_file_with_metadata_with_policy(
         FileOperationKind::Copy,
         source_file,
         &target,
-        &worktree,
+        temp.path(),
         MetadataPolicy::default(),
         None,
     )
     .expect("an open source should copy");
 
+    let modified = fs::metadata(&target)
+        .and_then(|metadata| metadata.modified())
+        .expect("target mtime should be readable");
+    assert_eq!(modified, changed);
     assert_eq!(
         fs::read_to_string(target).expect("target should be readable"),
         "checked"
     );
+}
+
+#[test]
+fn source_swapped_after_its_check_should_be_refused() {
+    let swap_file = |base: &Path| {
+        fs::rename(base.join("other"), base.join("root/shared/source"))
+            .expect("source should be replaced");
+    };
+    let swap_parent = |base: &Path| {
+        fs::rename(base.join("root/shared"), base.join("root/moved"))
+            .expect("source directory should move");
+        symlink_dir(base.join("outside"), base.join("root/shared"))
+            .expect("source directory should become a link");
+    };
+
+    for swap in [&swap_file as &dyn Fn(&Path), &swap_parent] {
+        let temp = tempfile::TempDir::new().expect("tempdir should be created");
+        let base = temp.path();
+        for directory in ["root/shared", "outside", "worktree"] {
+            fs::create_dir_all(base.join(directory)).expect("directory should be created");
+        }
+        fs::write(base.join("root/shared/source"), "checked").expect("source should be written");
+        for swapped in ["other", "outside/source"] {
+            fs::write(base.join(swapped), "swapped").expect("other file should be written");
+        }
+        let source = base.join("root/shared/source");
+        let target = base.join("worktree/target");
+        fs::write(&target, "old").expect("target should be written");
+
+        let operation = FileOperationKind::Copy;
+        let checked = ensure_source_file_safe(operation, &source, Some(&base.join("root")))
+            .expect("source should be accepted");
+        swap(base);
+        let result =
+            open_checked_source_file(operation, &source, checked).and_then(|source_file| {
+                replace_file(
+                    operation,
+                    source_file,
+                    &target,
+                    &base.join("worktree"),
+                    MetadataPolicy::default(),
+                    None,
+                )
+            });
+
+        assert_eq!(
+            fs::read_to_string(&target).expect("target should be readable"),
+            "old"
+        );
+        match result {
+            Err(Error::FileOperationConflict { path, message, .. }) => {
+                assert_eq!(path, source);
+                assert_eq!(message, "source changed before apply");
+            }
+            other => panic!("expected a conflict, got {other:?}"),
+        }
+    }
 }
 
 #[test]

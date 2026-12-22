@@ -4,6 +4,7 @@ use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 use crate::file_actions::{MetadataPolicy, MetadataTarget};
+use crate::file_identity::{FileIdentity, open_file_identity, path_identity};
 use crate::paths::{self, normalize_lexical};
 use crate::{
     ActionPlan, Error, FileOperationKind, PlannedFileOperation, Reporter, Result, SyncCompare,
@@ -15,6 +16,10 @@ use crate::OutputEvent;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 #[cfg(windows)]
 use std::os::windows::fs::{FileTypeExt, OpenOptionsExt};
+
+mod replacement;
+
+pub(crate) use replacement::{replace_file, replace_with_symlink};
 
 /// Identifies which side of a checksum comparison produced a read error so the
 /// caller can attribute it to the right path.
@@ -540,9 +545,30 @@ pub(crate) fn copy_file_with_metadata(
 }
 
 /// A checked source file that is open for copying.
-pub(crate) struct SourceFile {
-    file: File,
+pub(crate) struct SourceFile<R = File> {
+    file: R,
     metadata: Metadata,
+}
+
+/// A file to write metadata to, and the path that errors and warnings name for
+/// it.
+#[derive(Clone, Copy)]
+struct TargetFile<'a> {
+    path: &'a Path,
+    reported_path: &'a Path,
+}
+
+impl<'a> TargetFile<'a> {
+    fn at(path: &'a Path) -> Self {
+        Self {
+            path,
+            reported_path: path,
+        }
+    }
+
+    fn io_error(self, operation: FileOperationKind, source: io::Error) -> Error {
+        io_error(operation, self.reported_path, source)
+    }
 }
 
 /// Checks a source and opens it. When `required_root` is set, the source must
@@ -552,45 +578,74 @@ pub(crate) fn open_source_file(
     source_path: &Path,
     required_root: Option<&Path>,
 ) -> Result<SourceFile> {
-    let metadata = ensure_source_file_safe(operation, source_path, required_root)?;
-    let file = File::open(source_path).map_err(|source| Error::FileOperationIo {
-        operation: operation.as_str(),
-        path: source_path.to_path_buf(),
-        source,
-    })?;
+    let checked = ensure_source_file_safe(operation, source_path, required_root)?;
+    open_checked_source_file(operation, source_path, checked)
+}
+
+/// Opens a source and refuses it unless it is the file that was checked, because
+/// another file can take the path between the two.
+fn open_checked_source_file(
+    operation: FileOperationKind,
+    source_path: &Path,
+    checked: FileIdentity,
+) -> Result<SourceFile> {
+    let path_error = |source| io_error(operation, source_path, source);
+    let file = File::open(source_path).map_err(path_error)?;
+    let metadata = file.metadata().map_err(path_error)?;
+    if !metadata.is_file() || open_file_identity(&file, &metadata).map_err(path_error)? != checked {
+        return conflict(
+            operation,
+            source_path.to_path_buf(),
+            "source changed before apply",
+        );
+    }
+
     Ok(SourceFile { file, metadata })
 }
 
 /// Writes an open source to a target that does not exist yet.
 pub(crate) fn copy_file_with_metadata_with_policy(
     operation: FileOperationKind,
-    mut source_file: SourceFile,
+    source_file: SourceFile,
     target_path: &Path,
     worktree_path: &Path,
     metadata_policy: MetadataPolicy,
     reporter: Option<&mut dyn Reporter>,
 ) -> Result<Option<crate::BootstrapWarning>> {
     ensure_target_parent_exists(operation, target_path, worktree_path)?;
-    let mut target_file = File::options()
+    let target_file = File::options()
         .write(true)
         .create_new(true)
         .open(target_path)
-        .map_err(|source| Error::FileOperationIo {
-            operation: operation.as_str(),
-            path: target_path.to_path_buf(),
-            source,
-        })?;
+        .map_err(|source| io_error(operation, target_path, source))?;
 
-    io::copy(&mut source_file.file, &mut target_file).map_err(|source| Error::FileOperationIo {
-        operation: operation.as_str(),
-        path: target_path.to_path_buf(),
-        source,
-    })?;
+    write_file(
+        operation,
+        source_file,
+        target_file,
+        TargetFile::at(target_path),
+        metadata_policy,
+        reporter,
+    )
+}
+
+/// Writes the content of a source and then its metadata to `target_file`, which
+/// is newly created and open at `target`.
+fn write_file<R: Read>(
+    operation: FileOperationKind,
+    mut source_file: SourceFile<R>,
+    mut target_file: File,
+    target: TargetFile<'_>,
+    metadata_policy: MetadataPolicy,
+    reporter: Option<&mut dyn Reporter>,
+) -> Result<Option<crate::BootstrapWarning>> {
+    io::copy(&mut source_file.file, &mut target_file)
+        .map_err(|source| target.io_error(operation, source))?;
     drop(target_file);
 
     apply_metadata_from_source(
         operation,
-        target_path,
+        target,
         &source_file.metadata,
         metadata_policy,
         MetadataTarget::File,
@@ -609,7 +664,7 @@ pub(crate) fn apply_metadata(
     let metadata = metadata(source_path, operation)?;
     apply_metadata_from_source(
         operation,
-        target_path,
+        TargetFile::at(target_path),
         &metadata,
         policy,
         target_kind,
@@ -619,31 +674,26 @@ pub(crate) fn apply_metadata(
 
 fn apply_metadata_from_source(
     operation: FileOperationKind,
-    target_path: &Path,
+    target: TargetFile<'_>,
     metadata: &Metadata,
     policy: MetadataPolicy,
     target_kind: MetadataTarget,
     reporter: Option<&mut dyn Reporter>,
 ) -> Result<Option<crate::BootstrapWarning>> {
-    let ownership_warning = apply_ownership(operation, target_path, metadata, policy, reporter)?;
+    let ownership_warning = apply_ownership(operation, target, metadata, policy, reporter)?;
     if target_kind == MetadataTarget::File {
-        apply_file_times(operation, target_path, metadata)?;
+        apply_file_times(operation, target, metadata)?;
     }
     if policy.permissions {
-        fs::set_permissions(target_path, metadata.permissions()).map_err(|source| {
-            Error::FileOperationIo {
-                operation: operation.as_str(),
-                path: target_path.to_path_buf(),
-                source,
-            }
-        })?;
+        fs::set_permissions(target.path, metadata.permissions())
+            .map_err(|source| target.io_error(operation, source))?;
     }
     Ok(ownership_warning)
 }
 
 fn apply_file_times(
     operation: FileOperationKind,
-    target_path: &Path,
+    target: TargetFile<'_>,
     metadata: &Metadata,
 ) -> Result<()> {
     let mut times = FileTimes::new();
@@ -653,11 +703,7 @@ fn apply_file_times(
     if let Ok(modified) = metadata.modified() {
         times = times.set_modified(modified);
     }
-    set_file_times(target_path, times).map_err(|source| Error::FileOperationIo {
-        operation: operation.as_str(),
-        path: target_path.to_path_buf(),
-        source,
-    })
+    set_file_times(target.path, times).map_err(|source| target.io_error(operation, source))
 }
 
 #[cfg(windows)]
@@ -687,7 +733,7 @@ fn set_file_times(path: &Path, times: FileTimes) -> io::Result<()> {
 #[cfg(unix)]
 fn apply_ownership(
     operation: FileOperationKind,
-    target_path: &Path,
+    target: TargetFile<'_>,
     metadata: &Metadata,
     policy: MetadataPolicy,
     reporter: Option<&mut dyn Reporter>,
@@ -697,22 +743,18 @@ fn apply_ownership(
     }
 
     let target_metadata =
-        fs::symlink_metadata(target_path).map_err(|source| Error::FileOperationIo {
-            operation: operation.as_str(),
-            path: target_path.to_path_buf(),
-            source,
-        })?;
+        fs::symlink_metadata(target.path).map_err(|source| target.io_error(operation, source))?;
     let uid = (policy.owner && metadata.uid() != target_metadata.uid()).then_some(metadata.uid());
     let gid = (policy.group && metadata.gid() != target_metadata.gid()).then_some(metadata.gid());
     if uid.is_none() && gid.is_none() {
         return Ok(None);
     }
 
-    match std::os::unix::fs::chown(target_path, uid, gid) {
+    match std::os::unix::fs::chown(target.path, uid, gid) {
         Ok(()) => Ok(None),
         Err(source) if source.kind() == std::io::ErrorKind::PermissionDenied => {
             let warning = crate::BootstrapWarning {
-                path: target_path.to_path_buf(),
+                path: target.reported_path.to_path_buf(),
                 reason: source.to_string(),
             };
             if let Some(reporter) = reporter {
@@ -726,18 +768,14 @@ fn apply_ownership(
             }
             Ok(Some(warning))
         }
-        Err(source) => Err(Error::FileOperationIo {
-            operation: operation.as_str(),
-            path: target_path.to_path_buf(),
-            source,
-        }),
+        Err(source) => Err(target.io_error(operation, source)),
     }
 }
 
 #[cfg(not(unix))]
 fn apply_ownership(
     _operation: FileOperationKind,
-    _target_path: &Path,
+    _target: TargetFile<'_>,
     _metadata: &Metadata,
     _policy: MetadataPolicy,
     _reporter: Option<&mut dyn Reporter>,
@@ -745,11 +783,13 @@ fn apply_ownership(
     Ok(None)
 }
 
+/// Checks that a source is a regular file inside `required_root`, and returns its
+/// identity.
 fn ensure_source_file_safe(
     operation: FileOperationKind,
     source_path: &Path,
     required_root: Option<&Path>,
-) -> Result<Metadata> {
+) -> Result<FileIdentity> {
     let metadata = metadata(source_path, operation)?;
     if metadata.file_type().is_symlink() {
         return conflict(
@@ -765,6 +805,8 @@ fn ensure_source_file_safe(
             "source file type changed before apply",
         );
     }
+    let identity = path_identity(source_path, &metadata)
+        .map_err(|source| io_error(operation, source_path, source))?;
 
     let source_path =
         paths::canonicalize(source_path).map_err(|source| Error::FileOperationIo {
@@ -788,7 +830,7 @@ fn ensure_source_file_safe(
         }
     }
 
-    Ok(metadata)
+    Ok(identity)
 }
 
 pub(crate) fn ensure_preserved_source_symlink_safe(
@@ -854,22 +896,6 @@ pub(crate) fn ensure_preserved_source_symlink_safe(
     Ok(())
 }
 
-pub(crate) fn remove_file_checked(
-    operation: FileOperationKind,
-    path: &Path,
-    worktree_path: &Path,
-) -> Result<()> {
-    if let Some(anchor) = matching_target_anchor(path, worktree_path) {
-        ensure_target_ancestors(
-            operation,
-            target_parent(path, anchor.as_ref()),
-            anchor.as_ref(),
-            true,
-        )?;
-    }
-    remove_file(operation, path)
-}
-
 fn ensure_target_parent_exists(
     operation: FileOperationKind,
     path: &Path,
@@ -888,27 +914,17 @@ fn ensure_target_parent_exists(
 }
 
 fn remove_file(operation: FileOperationKind, path: &Path) -> Result<()> {
-    #[cfg(windows)]
-    let removal = {
-        let metadata = fs::symlink_metadata(path).map_err(|source| Error::FileOperationIo {
-            operation: operation.as_str(),
-            path: path.to_path_buf(),
-            source,
-        })?;
-        if metadata.file_type().is_symlink_dir() {
-            fs::remove_dir(path)
-        } else {
-            fs::remove_file(path)
-        }
-    };
-    #[cfg(not(windows))]
-    let removal = fs::remove_file(path);
+    remove_file_or_link(path).map_err(|source| io_error(operation, path, source))
+}
 
-    removal.map_err(|source| Error::FileOperationIo {
-        operation: operation.as_str(),
-        path: path.to_path_buf(),
-        source,
-    })
+/// Removes a file or a link of any kind, but never a real directory.
+fn remove_file_or_link(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    if fs::symlink_metadata(path)?.file_type().is_symlink_dir() {
+        return fs::remove_dir(path);
+    }
+
+    fs::remove_file(path)
 }
 
 pub(crate) fn remove_any(
@@ -1055,6 +1071,14 @@ pub(crate) fn maybe_metadata(
             path: path.to_path_buf(),
             source,
         }),
+    }
+}
+
+fn io_error(operation: FileOperationKind, path: &Path, source: io::Error) -> Error {
+    Error::FileOperationIo {
+        operation: operation.as_str(),
+        path: path.to_path_buf(),
+        source,
     }
 }
 

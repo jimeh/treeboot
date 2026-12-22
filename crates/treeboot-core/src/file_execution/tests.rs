@@ -449,3 +449,55 @@ fn execute_file_operation_group_should_reject_canonical_target_with_context_alia
     assert!(error.to_string().contains("target parent is a symlink"));
     assert!(!outside.join("target").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn replacement_should_restore_a_read_only_parent() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for target_is_directory in [false, true] {
+        let (root, worktree) = temp_workspace("replace-in-read-only-parent");
+        let parent = worktree.join("shared");
+        let target = parent.join("target");
+        fs::write(root.join("source"), "new").expect("source should be written");
+        fs::create_dir(&parent).expect("parent should be created");
+        if target_is_directory {
+            fs::create_dir(&target).expect("target should be created");
+        } else {
+            fs::write(&target, "old").expect("target should be written");
+        }
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o555))
+            .expect("parent should become read-only");
+        let actions = group(vec![FileAction::CopyFile {
+            operation: FileOperationKind::Copy,
+            source: PathBuf::from("source"),
+            target: PathBuf::from("shared/target"),
+            source_path: root.join("source"),
+            source_in_root: true,
+            target_path: target.clone(),
+            metadata_policy: MetadataPolicy::default(),
+            replace: true,
+        }]);
+
+        let result = execute_file_operation_group(
+            &plan(&root, &worktree),
+            &actions,
+            FileExecutionOptions::default(),
+            &mut VecReporter::default(),
+        );
+
+        // A target that became a directory after planning is not replaced.
+        assert_eq!(result.is_err(), target_is_directory, "{result:?}");
+        let content = fs::read_to_string(&target).ok();
+        assert_eq!(content.as_deref(), (!target_is_directory).then_some("new"));
+        let entries = fs::read_dir(&parent).expect("parent should be readable");
+        assert_eq!(entries.count(), 1);
+        let mode = fs::metadata(&parent)
+            .expect("parent metadata should be readable")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o555);
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o755))
+            .expect("parent permissions should be restored for cleanup");
+    }
+}

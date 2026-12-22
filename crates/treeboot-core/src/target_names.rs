@@ -7,6 +7,7 @@ use std::fs::{self, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::file_identity::{FileIdentity, path_identity};
 use crate::file_system::{conflict, maybe_metadata};
 use crate::path_filter::PathIgnoreRules;
 use crate::{Error, FileOperationKind, Result};
@@ -255,10 +256,6 @@ pub(crate) fn aliased_source_names(
     Ok(aliases)
 }
 
-/// Identifies a file system entry whatever name reaches it: the volume and the
-/// file's number on it. Hard links to one file share an identity.
-type FileIdentity = (u64, u64);
-
 fn names_by_identity(
     names: &HashSet<OsString>,
     directory: &Path,
@@ -293,34 +290,7 @@ fn identity(
     metadata: &Metadata,
     operation: FileOperationKind,
 ) -> Result<FileIdentity> {
-    file_identity(path, metadata).map_err(|source| io_error(operation, path, source))
-}
-
-#[cfg(unix)]
-fn file_identity(_path: &Path, metadata: &Metadata) -> io::Result<FileIdentity> {
-    use std::os::unix::fs::MetadataExt;
-
-    Ok((metadata.dev(), metadata.ino()))
-}
-
-#[cfg(windows)]
-fn file_identity(path: &Path, _metadata: &Metadata) -> io::Result<FileIdentity> {
-    use std::os::windows::fs::OpenOptionsExt;
-
-    // Both flags are needed to open a directory, and a link itself rather than
-    // what it points to.
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-
-    // Access mode 0 reads attributes only, so files that are locked or not
-    // readable can still be identified.
-    let file = fs::File::options()
-        .access_mode(0)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
-    let information = winapi_util::file::information(&file)?;
-
-    Ok((information.volume_serial_number(), information.file_index()))
+    path_identity(path, metadata).map_err(|source| io_error(operation, path, source))
 }
 
 fn io_error(operation: FileOperationKind, path: &Path, source: io::Error) -> Error {
