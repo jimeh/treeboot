@@ -29,10 +29,10 @@ dependencies for small wrappers around the standard library.
   patterns only; do not load ambient `.gitignore`, `.ignore`, `.rgignore`, Git
   exclude, or global ignore files for treeboot file operations.
 - `winapi-util` belongs in `treeboot-core`, on Windows only, to read a file's
-  volume serial number and file index. `target_names.rs` needs that identity to
-  find the real name of a target entry, the standard library's accessors are
-  unstable, and the workspace forbids `unsafe`. `ignore` already pulls the crate
-  in on Windows.
+  volume serial number and file index. `file_identity.rs` needs them to tell
+  file system entries apart, the standard library's accessors are unstable, and
+  the workspace forbids `unsafe`. `ignore` already pulls the crate in on
+  Windows.
 - `serde_json` belongs in the `treeboot` CLI crate for
   `treeboot config --format json` and other JSON report rendering.
 - `yaml_serde` belongs in the `treeboot` CLI crate for YAML report rendering. It
