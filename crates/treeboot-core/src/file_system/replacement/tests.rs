@@ -593,8 +593,10 @@ fn failed_restore_should_keep_and_name_the_old_entry() {
 fn failed_exchange_should_not_overwrite_an_entry_that_took_the_place() {
     let fixture = Fixture::new(Target::File);
     let staged = fixture.stage_file("new");
+    let staged_path = staged.path.clone();
+    // Moving the old entry back would succeed.
     let rename = |from: &Path, to: &Path| {
-        if to == fixture.target() {
+        if from == staged_path {
             fs::write(to, "other")?;
             return Err(io::Error::other("rename failed"));
         }
