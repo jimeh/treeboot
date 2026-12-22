@@ -367,25 +367,39 @@ impl<'a> Facts<'a> {
     }
 
     fn fails_only_for_blocked_re_inclusion(&self) -> bool {
-        self.fails_only_for(self.blocked_re_inclusions())
+        let blocked: Vec<_> = self.blocked_re_inclusions().collect();
+        self.fails_only_for(&blocked, |case, path| {
+            let directory = Node::Directory { mode: Some(0o755) };
+            case.target.insert(path.to_path_buf(), directory);
+        })
     }
 
     fn fails_only_for_source_link(&self, referent: Referent) -> bool {
-        self.fails_only_for(self.pairs.iter().filter_map(|(path, source, _)| {
-            let unsafe_link = *source == Some(Node::Link(referent)) && self.is_applied(path);
-            unsafe_link.then_some(path.as_path())
-        }))
+        let links: Vec<_> = self
+            .pairs
+            .iter()
+            .filter(|(path, source, _)| {
+                *source == Some(Node::Link(referent)) && self.is_applied(path)
+            })
+            .map(|(path, ..)| path.as_path())
+            .collect();
+        self.fails_only_for(&links, |case, path| {
+            case.source
+                .insert(path.to_path_buf(), Node::Link(Referent::File));
+        })
     }
 
-    /// Returns whether the operation would succeed and change something without
-    /// these source paths. Then no other conflict can hide a missing failure,
-    /// and a late failure can leave changes behind.
-    fn fails_only_for<'b>(&self, culprits: impl Iterator<Item = &'b Path>) -> bool {
-        let mut rest = self.case.clone();
+    /// Returns whether these paths are the only reason for a failure, so that
+    /// no other conflict can hide that it is missing. The operation also has to
+    /// change something elsewhere, which a late failure can leave behind.
+    fn fails_only_for(&self, culprits: &[&Path], repair: impl Fn(&mut Case, &Path)) -> bool {
+        let (mut repaired, mut rest) = (self.case.clone(), self.case.clone());
         for culprit in culprits {
+            repair(&mut repaired, culprit);
             rest.source.retain(|path, _| !path.starts_with(culprit));
         }
         self.result().is_none()
+            && predict(&repaired) != Outcome::Failure
             && matches!(predict(&rest), Outcome::Success(result) if result != rest.target)
     }
 
