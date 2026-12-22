@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::ops::Bound;
+use std::path::{Path, PathBuf};
 
 use crate::{FileOperationKind, FileOperationSummary, MetadataField};
 
@@ -140,7 +141,7 @@ pub(crate) fn add_symlink_warnings(groups: &mut [PlannedFileOperationActions]) {
                     target,
                     final_target,
                     ..
-                } if !final_target.exists() && !created_paths.contains(final_target) => {
+                } if !final_target.exists() && !will_exist(&created_paths, final_target) => {
                     Some(FileAction::Warning {
                         path: target.clone(),
                         reason: "symlink target does not exist".to_owned(),
@@ -152,6 +153,16 @@ pub(crate) fn add_symlink_warnings(groups: &mut [PlannedFileOperationActions]) {
 
         group.actions.extend(warnings);
     }
+}
+
+/// Returns whether creating `created_paths` also creates `path`, either itself or
+/// as a missing parent directory, which has no action of its own.
+fn will_exist(created_paths: &BTreeSet<PathBuf>, path: &Path) -> bool {
+    // Paths sort by component, so anything below `path` directly follows it.
+    created_paths
+        .range::<Path, _>((Bound::Included(path), Bound::Unbounded))
+        .next()
+        .is_some_and(|created| created.starts_with(path))
 }
 
 fn summarize_actions(actions: &[FileAction], expanded: bool) -> FileOperationSummary {

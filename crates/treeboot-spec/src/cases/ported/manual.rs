@@ -8,7 +8,7 @@ use crate::cases::support::{
 };
 
 #[cfg(unix)]
-use crate::cases::support::{symlink_dir, write_executable_script};
+use crate::cases::support::{assert_single_warning_line, symlink_dir, write_executable_script};
 
 pub(crate) fn manual_commands_should_require_sources() {
     for command in ["copy", "symlink", "sync"] {
@@ -614,11 +614,10 @@ fn assert_sync_delete(
         "dry run should report each deletion once: {reported:?}"
     );
     for path in deleted {
+        let path = format!(" {}", display_path(path));
         assert!(
-            reported
-                .iter()
-                .any(|line| line.contains(&display_path(path))),
-            "dry run should report deleting {path}: {reported:?}"
+            reported.iter().any(|line| line.ends_with(&path)),
+            "dry run should report deleting{path}: {reported:?}"
         );
     }
     assert_tree(&target, before);
@@ -631,10 +630,11 @@ fn assert_sync_delete(
     if deleted.is_empty() {
         assert.stdout(predicate::str::contains("deleted").not());
     } else {
-        assert.stdout(predicate::str::contains(format!(
-            "{} deleted",
-            deleted.len()
-        )));
+        let count = deleted.len();
+        assert.stdout(
+            predicate::str::contains(format!("({count} deleted"))
+                .or(predicate::str::contains(format!(", {count} deleted"))),
+        );
     }
     assert_tree(&target, after);
 }
@@ -732,6 +732,49 @@ pub(crate) fn sync_delete_should_empty_reincluded_directory_where_ignored_source
     );
 }
 
+pub(crate) fn sync_delete_should_keep_every_target_only_parent_of_ignored_path() {
+    let repo = git_worktree();
+    write_tree(repo.root_path(), &[("shared/", "")]);
+    let before = [
+        ("outer/", ""),
+        ("outer/inner/", ""),
+        ("outer/inner/junk", "remove\n"),
+        ("outer/inner/secret", "local\n"),
+    ];
+    write_tree(&repo.worktree_path().join("shared"), &before);
+
+    assert_sync_delete(
+        &repo,
+        &["secret"],
+        &["shared/outer/inner/junk"],
+        &before,
+        &[
+            ("outer/", ""),
+            ("outer/inner/", ""),
+            ("outer/inner/secret", "local\n"),
+        ],
+    );
+}
+
+pub(crate) fn sync_delete_should_keep_ignored_target_only_directory_with_only_reincluded_paths() {
+    let repo = git_worktree();
+    write_tree(repo.root_path(), &[("shared/", "")]);
+    let before = [
+        ("vendor/", ""),
+        ("vendor/keep/", ""),
+        ("vendor/keep/nested", "remove\n"),
+    ];
+    write_tree(&repo.worktree_path().join("shared"), &before);
+
+    assert_sync_delete(
+        &repo,
+        &["vendor", "!vendor/keep"],
+        &["shared/vendor/keep"],
+        &before,
+        &[("vendor/", "")],
+    );
+}
+
 pub(crate) fn sync_delete_should_accept_ignored_target_file_where_source_is_directory() {
     let repo = git_worktree();
     write_tree(
@@ -785,6 +828,88 @@ pub(crate) fn sync_delete_should_not_look_behind_ignored_target_symlink() {
         &[("vendor@", "")],
     );
     assert_tree(&repo.worktree_path().join("linked"), &linked);
+}
+
+pub(crate) fn reincluded_path_should_reject_target_parent_file() {
+    for command in [
+        &["copy"][..],
+        &["copy", "--force"],
+        &["sync"],
+        &["sync", "--delete"],
+    ] {
+        let repo = git_worktree();
+        write_tree(
+            repo.root_path(),
+            &[
+                (".env", "TOKEN=1\n"),
+                ("shared/vendor/nested/keep", "root\n"),
+            ],
+        );
+        let blocked = [("vendor", "local\n")];
+        write_tree(&repo.worktree_path().join("shared"), &blocked);
+
+        for dry_run in [&["--dry-run"][..], &[]] {
+            treeboot()
+                .args(command)
+                .args([".env", "shared"])
+                .args(["--ignore", "vendor", "--ignore", "!vendor/nested/keep"])
+                .args(dry_run)
+                .current_dir(repo.worktree_path())
+                .assert()
+                .code(1);
+
+            assert_tree(&repo.worktree_path().join("shared"), &blocked);
+            assert!(
+                !repo.worktree_path().join(".env").exists(),
+                "an earlier operation should not be applied"
+            );
+        }
+    }
+}
+
+/// `link` leads to a directory that exists only as the parent of a re-included
+/// path, and `missing` leads to an ignored directory that is never created.
+#[cfg(unix)]
+pub(crate) fn symlink_warning_should_account_for_created_parents_of_reincluded_paths() {
+    for command in ["copy", "sync"] {
+        let repo = git_worktree();
+        write_tree(
+            &repo.root_path().join("shared"),
+            &[
+                ("vendor/nested/keep", "root\n"),
+                ("vendor/nest/drop", "root\n"),
+            ],
+        );
+        symlink_dir("vendor/nested", repo.root_path().join("shared/link"));
+        symlink_dir("vendor/nest", repo.root_path().join("shared/missing"));
+
+        for dry_run in [&["--dry-run"][..], &[]] {
+            let stdout = treeboot()
+                .args([command, "shared", "--ignore", "vendor"])
+                .args(["--ignore", "!vendor/nested/keep"])
+                .args(dry_run)
+                .current_dir(repo.worktree_path())
+                .assert()
+                .success()
+                .get_output()
+                .stdout
+                .clone();
+
+            let warning = assert_single_warning_line(&stdout, "stdout");
+            let stdout = String::from_utf8(stdout).expect("stdout should be UTF-8");
+            let line = stdout
+                .lines()
+                .nth(warning)
+                .expect("warning line should exist");
+            assert!(line.contains("shared/missing"), "{line}");
+        }
+
+        assert_eq!(
+            std::fs::read_to_string(repo.worktree_path().join("shared/link/keep"))
+                .expect("copied symlink should resolve"),
+            "root\n"
+        );
+    }
 }
 
 #[cfg(unix)]

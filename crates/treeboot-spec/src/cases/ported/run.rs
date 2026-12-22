@@ -1552,6 +1552,43 @@ ignore = ["vendor", "!keep"]
     }
 }
 
+pub(crate) fn run_include_should_select_only_included_paths_below_ignored_directory() {
+    let repo = git_worktree();
+    write_tree(
+        &repo.root_path().join("shared"),
+        &[
+            ("vendor/drop.toml", "root\n"),
+            ("vendor/keep/config.toml", "root\n"),
+            ("vendor/keep/notes.txt", "root\n"),
+        ],
+    );
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        r#"
+default_ignore = ["vendor"]
+copy = [{ source = "shared", target = "copied", include = ["**/*.toml"], ignore = ["!vendor/keep"] }]
+sync = [{ source = "shared", target = "synced", include = ["**/*.toml"], ignore = ["!vendor/keep"] }]
+"#,
+    );
+
+    treeboot()
+        .arg("run")
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success();
+
+    for target in ["copied", "synced"] {
+        assert_tree(
+            &repo.worktree_path().join(target),
+            &[
+                ("vendor/", ""),
+                ("vendor/keep/", ""),
+                ("vendor/keep/config.toml", "root\n"),
+            ],
+        );
+    }
+}
+
 pub(crate) fn run_sync_delete_should_reject_unsupported_bracket_patterns_before_side_effects() {
     let repo = git_worktree();
     let config = repo.worktree_path().join(".treeboot.toml");
