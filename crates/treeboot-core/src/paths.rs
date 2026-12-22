@@ -1,15 +1,12 @@
 use std::path::{Component, Path, PathBuf};
 
 pub(crate) fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
+    // `realpath` on macOS accepts a path or link text that ends in a separator
+    // even when it leads to a regular file, although nothing can open that.
+    if cfg!(target_os = "macos") {
+        std::fs::metadata(path)?;
+    }
     dunce::canonicalize(path)
-}
-
-/// Canonicalizes a symlink, and fails when opening it would. On macOS,
-/// canonicalizing alone accepts a link to a regular file whose text ends in a
-/// separator.
-pub(crate) fn canonicalize_link(link: &Path) -> std::io::Result<PathBuf> {
-    std::fs::metadata(link)?;
-    canonicalize(link)
 }
 
 pub(crate) fn normalize_maybe_existing(path: &Path) -> std::io::Result<PathBuf> {

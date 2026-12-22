@@ -842,7 +842,7 @@ pub(crate) fn ensure_preserved_source_symlink_safe(
         );
     }
 
-    let source_target = paths::canonicalize_link(source_path).map_err(|source| {
+    let source_target = paths::canonicalize(source_path).map_err(|source| {
         if source.kind() == std::io::ErrorKind::NotFound {
             return Error::FileOperationConflict {
                 operation: operation.as_str(),
