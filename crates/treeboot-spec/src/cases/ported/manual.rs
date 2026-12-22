@@ -509,6 +509,32 @@ pub(crate) fn sync_should_preserve_equivalent_symlink_text() {
     }
 }
 
+pub(crate) fn copy_and_sync_should_reject_source_symlink_to_file_with_trailing_separator() {
+    let text = format!("file{}", std::path::MAIN_SEPARATOR);
+
+    // Only a link at another depth needs a rewrite, which drops the separator.
+    for target in ["shared", "nested/deep/shared"] {
+        for command in [&["copy", "--force"][..], &["sync"], &["sync", "--dry-run"]] {
+            let repo = git_worktree();
+            let source = repo.root_path().join("shared");
+            let target_path = repo.worktree_path().join(target);
+            write_tree(&source, &[("file", "new\n")]);
+            write_tree(&target_path, &[("file", "old\n"), ("link", "keep\n")]);
+            symlink_file(&text, source.join("link"));
+            assert!(std::fs::read_to_string(source.join("link")).is_err());
+
+            treeboot()
+                .args(command)
+                .args(["shared", "--target", target])
+                .current_dir(repo.worktree_path())
+                .assert()
+                .failure();
+
+            assert_tree(&target_path, &[("file", "old\n"), ("link", "keep\n")]);
+        }
+    }
+}
+
 fn sync_shared(repo: &GitWorktree) -> assert_cmd::assert::Assert {
     treeboot()
         .args(["sync", "shared", "--compare", "checksum", "--verbose"])
