@@ -67,6 +67,47 @@ Most of its time goes into creating small directories. Setting
 `TMPDIR=/dev/shm`, where that is a large enough in-memory file system, makes it
 several times faster.
 
+### File operation properties
+
+`test` and `test:core` include
+`crates/treeboot-core/tests/file_operation_properties/`. It runs `sync` and
+`copy` on small random source and target trees with random options, ignore
+rules, and include patterns, and checks these properties:
+
+- A second identical run changes nothing.
+- A dry run touches nothing.
+- `sync` never deletes or changes an ignored target path.
+- Nothing outside the target changes.
+- The operation fails, or leaves exactly the target tree, as a model predicts.
+
+The model in `model.rs` is written from the specification. When a test and
+treeboot disagree, let the specification decide which one is wrong, and do not
+copy behavior from the implementation into the model. Another test counts the
+situations in the generated cases, such as ignored paths and conflicts, and
+fails when a change to the generator makes one of them too rare.
+
+`known_bugs.rs` lists reported bugs and skips the cases that hit them. Each test
+prints how many cases it skipped, which `--nocapture` shows. Remove an entry
+together with its fix.
+
+The seed and the number of cases are fixed, so every run checks the same cases.
+After changing how file operations are planned or executed, or how paths are
+filtered, also run many more cases with a random seed, which takes about a
+minute and which no other task does:
+
+```sh
+mise run test:properties
+```
+
+A failure shows the smallest failing case as a command with both trees, the
+differences, and a command that reproduces it with the same `PROPTEST_RNG_SEED`
+and `PROPTEST_CASES`. Both variables also work with the other test tasks.
+
+The tests do not save failing seeds, because a seed stops producing the same
+case as soon as the generator changes. Instead, turn the smallest failing case
+into an ordinary named regression test next to the code that it covers. Do not
+commit `proptest-regressions` files.
+
 ### Check
 
 Use once on the intended handoff head for most code changes:
