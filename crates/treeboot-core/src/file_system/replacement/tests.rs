@@ -626,7 +626,7 @@ fn failed_cleanup_should_name_what_is_left() {
 }
 
 #[test]
-fn replacement_should_give_the_target_the_new_spelling() {
+fn replacement_under_another_spelling_should_leave_one_entry() {
     let temp = TempDir::new().expect("tempdir should be created");
     let mut spellings = Vec::new();
     if case_aliases(temp.path()) {
@@ -656,7 +656,16 @@ fn replacement_should_give_the_target_the_new_spelling() {
             )
             .expect("target should be replaced");
 
-            assert_eq!(fixture.names(), [new], "{old}, read-only: {read_only}");
+            // APFS keeps the old name, NTFS takes the new one.
+            let names = fixture.names();
+            assert!(
+                names == [new] || names == [old],
+                "{old}, read-only: {read_only}: {names:?}"
+            );
+            assert_eq!(
+                fs::read_to_string(fixture.worktree().join(new)).ok(),
+                Some("x".repeat(CONTENT_LEN as usize))
+            );
         }
     }
 }

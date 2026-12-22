@@ -1771,7 +1771,9 @@ the operation already created, replaced, or deleted stay that way.
 A replacement creates a new entry. It never writes through a symlink at the
 target, and other hard links to the old file keep the old content. If the target
 has become a real directory since planning, the operation fails with a conflict
-and keeps the directory.
+and keeps the directory. When the source reaches the old entry under
+[another spelling](#paths-with-two-spellings), the new entry can have either
+spelling, depending on the file system, but there is only one entry.
 
 treeboot may use temporary entries in the target's directory for this. Their
 names start with `.treeboot-` and end with `.tmp`, and creating one never
