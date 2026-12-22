@@ -1376,6 +1376,7 @@ fn validate_source_symlinks(
         source_path,
         root_path,
         false,
+        false,
     )
 }
 
@@ -1405,6 +1406,7 @@ fn validate_source_symlink_path(
     path: &Path,
     root_path: &Path,
     ancestor_included: bool,
+    path_ignored: bool,
 ) -> Result<()> {
     let metadata = std::fs::symlink_metadata(path).map_err(|source| {
         file_plan_error(
@@ -1481,7 +1483,7 @@ fn validate_source_symlink_path(
 
         let entry_included = ancestor_included || entry_matches_include(filter, &path, &metadata);
 
-        if ignored_source_path(filter.source_root, &path, &metadata, filter.ignore_rules) {
+        if ignored_source_path(filter, &path, &metadata, path_ignored) {
             // Ignored directories are only traversed for re-included
             // descendants, and only when the include gate could still pass
             // somewhere underneath.
@@ -1499,6 +1501,7 @@ fn validate_source_symlink_path(
                     &path,
                     root_path,
                     entry_included,
+                    true,
                 )?;
             }
             continue;
@@ -1509,12 +1512,22 @@ fn validate_source_symlink_path(
         // traversed while a descendant could match include rules.
         if filter.include_rules.is_some() && !entry_included {
             if metadata.is_dir() && dir_may_contain_included(filter, &path) {
-                validate_source_symlink_path(origin, operation, filter, &path, root_path, false)?;
+                validate_source_symlink_path(
+                    origin, operation, filter, &path, root_path, false, false,
+                )?;
             }
             continue;
         }
 
-        validate_source_symlink_path(origin, operation, filter, &path, root_path, entry_included)?;
+        validate_source_symlink_path(
+            origin,
+            operation,
+            filter,
+            &path,
+            root_path,
+            entry_included,
+            false,
+        )?;
     }
 
     Ok(())
@@ -1541,14 +1554,17 @@ fn dir_may_contain_included(filter: SourceFilterContext<'_>, path: &Path) -> boo
 }
 
 fn ignored_source_path(
-    source_root: &Path,
+    filter: SourceFilterContext<'_>,
     path: &Path,
     metadata: &std::fs::Metadata,
-    ignore_rules: Option<&PathIgnoreRules>,
+    parent_ignored: bool,
 ) -> bool {
-    ignore_rules
-        .zip(path.strip_prefix(source_root).ok())
-        .is_some_and(|(rules, relative)| rules.is_ignored(relative, metadata.is_dir()))
+    filter
+        .ignore_rules
+        .zip(path.strip_prefix(filter.source_root).ok())
+        .is_some_and(|(rules, relative)| {
+            rules.is_ignored(relative, metadata.is_dir(), parent_ignored)
+        })
 }
 
 fn source_exists(

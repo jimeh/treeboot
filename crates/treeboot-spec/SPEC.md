@@ -1,4 +1,4 @@
-# treeboot Specification v2.9.0
+# treeboot Specification v2.10.0
 
 A portable worktree lifecycle helper that lets every coding agent, editor, and
 orchestration tool run the same repo-local bootstrap and teardown commands.
@@ -1748,6 +1748,14 @@ applied. The final target path itself is not treated as a parent component:
 force and sync may still replace the final target path when the conflict matrix
 allows replacing an existing file or symlink.
 
+The same requirement applies inside a directory `copy` or `sync`. Below the
+operation target, each existing target parent of an in-scope source path must be
+a real directory, including a parent at the path of an ignored source directory.
+Otherwise the operation fails before any file operation or command changes
+anything, in every conflict mode and in a dry run. Like other conflicts inside a
+directory operation, this one is found when `run`, `plan`, or a manual file
+operation command plans the operation's actions.
+
 Immediately before a file operation mutates a target, treeboot must re-check the
 live target ancestor chain. If a target ancestor became a symlink or
 non-directory after validation, that operation fails before mutating the target.
@@ -1931,11 +1939,23 @@ matches a path exactly when Git 2.43 matches that path with the same pattern as
 a `.gitignore` line; pattern forms that glob implementations commonly read
 differently from Git are validation errors. This compatibility reference does
 not change the Git version treeboot requires to run. Later matching patterns
-override earlier matching patterns. A path matched by a non-negated pattern is
-ignored. A path matched by a later negated pattern is re-included. Because
-operation-local `ignore` patterns come after `default_ignore`, an
-operation-local `!` pattern can re-include a path ignored by the top-level
-defaults.
+override earlier matching patterns, so the last pattern that matches a path
+itself decides: a non-negated pattern ignores the path, and a negated pattern
+re-includes it. Because operation-local `ignore` patterns come after
+`default_ignore`, an operation-local `!` pattern can re-include a path ignored
+by the top-level defaults.
+
+When no pattern matches a path itself, the path is ignored exactly when its
+parent directory is ignored. The operation source itself is never ignored.
+Everything below an ignored directory therefore stays ignored unless a `!`
+pattern matches the path or a directory between the two. For example,
+`["/vendor", "!vendor/keep"]` re-includes `vendor/keep` and everything below it,
+while `vendor/drop` and `vendor/drop/file` stay ignored, and a `!` pattern that
+matches nothing below `vendor` leaves all of its contents ignored. With `vendor`
+instead of `/vendor`, a nested `vendor/keep/vendor` is ignored again, because
+the pattern matches that path itself. Unlike Git, which cannot re-include a path
+whose parent directory is excluded, treeboot lets a `!` pattern re-include a
+path below an ignored directory.
 
 Unescaped trailing spaces are removed from a pattern, as in Git, while a
 trailing tab or any other trailing whitespace character stays part of the
@@ -2147,12 +2167,20 @@ re-included descendants under ignored directories. Implementations may traverse
 ignored directories conservatively to find re-included descendants. Ignored
 directories that exist only as ancestors of re-included descendants may be
 created as target parent directories, but treeboot must not report or repair the
-ignored directory itself unless that directory is re-included.
+ignored directory itself unless that directory is re-included. An existing
+target parent of a re-included path must be a real directory; see
+[Target boundary](#target-boundary). An ignored directory with no in-scope path
+below it puts no requirement on the type of its target path: a file, symlink, or
+directory there stays and is not an error. When a `!` pattern is present, a
+failure to read an ignored directory that treeboot traverses, in the source or,
+for sync with `delete = true`, in the target, may produce an error.
 
-For directory sync with `delete = true`, ignore rules also apply to target-only
-paths by evaluating the same operation-relative path under the sync target.
-Ignored target-only files and directories are preserved. Re-included target-only
-paths remain eligible for deletion.
+For directory sync with `delete = true`, ignore rules also apply to target paths
+by evaluating the same operation-relative path under the sync target. Ignored
+target-only files and directories are preserved. Re-included target-only paths
+remain eligible for deletion, including below an ignored target directory,
+whatever the type of the source entry at that directory's path. The ignored
+directory itself stays.
 
 #### Brace groups
 
@@ -2305,9 +2333,10 @@ Root-local symlink targets are mapped by root-relative path into the worktree
 before treeboot computes the destination symlink. When no rewrite is needed,
 treeboot preserves the symlink target text. For a safe, resolvable root-local
 source symlink, treeboot prints a warning if its final worktree referent does
-not exist and will not be created by the current run. This warning does not
-apply to a dangling source symlink, which fails validation. Projects that need
-custom symlink handling should use a configured command.
+not exist and will not be created by the current run, including as the parent
+directory of another path. This warning does not apply to a dangling source
+symlink, which fails validation. Projects that need custom symlink handling
+should use a configured command.
 
 ### File metadata preservation
 
@@ -2353,6 +2382,21 @@ not exist in the source are preserved by default. Configure `delete = true` on a
 sync entry, or use `--delete` / `-D` for manual sync, to delete target-only
 files and directories. Deletion cannot be combined with a non-empty `include`
 list; see [Path include rules](#path-include-rules).
+
+A target path is target-only when the source tree has no entry at the same
+relative path. Symlinks inside either tree are not followed to decide this. A
+source file or symlink has no source entries below it, and nothing below a
+target file or symlink is a target path, so sync neither deletes nor reports
+anything there. A source entry that is ignored still counts as an entry: a
+target directory at the path of an ignored source file or symlink is not
+target-only and stays, while target-only paths below it that are not ignored
+remain eligible for deletion.
+
+With deletion enabled, a target-only directory that is not ignored is deleted as
+a whole, as one deletion, unless a path below it is ignored. In that case, and
+when the directory itself is ignored, the directory stays, and the target-only
+paths below it that are not ignored are deleted separately by the same rule.
+Each deletion is planned and reported once.
 
 ### Operation order
 

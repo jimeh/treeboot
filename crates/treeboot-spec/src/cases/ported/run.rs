@@ -2,9 +2,9 @@ use predicates::prelude::*;
 use tempfile::TempDir;
 
 use crate::cases::support::{
-    assert_diagnostic_names, assert_single_warning_line, assert_single_warning_string,
+    assert_diagnostic_names, assert_single_warning_line, assert_single_warning_string, assert_tree,
     canonical_path, display_path, git_repo, git_worktree, symlink_dir, symlink_file,
-    toml_string_path, treeboot, write_file,
+    toml_string_path, treeboot, write_file, write_tree,
 };
 
 #[cfg(target_os = "linux")]
@@ -1437,6 +1437,156 @@ sync = [{ source = "shared", target = "shared", delete = true }]
             .expect("default-ignored target-only file should be readable"),
         "keep\n"
     );
+}
+
+pub(crate) fn run_should_reinclude_only_negated_path_below_default_ignored_directory() {
+    let repo = git_worktree();
+    write_tree(
+        &repo.root_path().join("shared"),
+        &[
+            ("vendor/drop", "root\n"),
+            ("vendor/keep", "root\n"),
+            ("vendor/nested/drop", "root\n"),
+        ],
+    );
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        r#"
+default_ignore = ["vendor"]
+copy = [{ source = "shared", target = "copied", ignore = ["!vendor/keep"] }]
+sync = [{ source = "shared", target = "synced", ignore = ["!vendor/keep"] }]
+"#,
+    );
+
+    treeboot()
+        .arg("run")
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success();
+
+    for target in ["copied", "synced"] {
+        assert_tree(
+            &repo.worktree_path().join(target),
+            &[("vendor/", ""), ("vendor/keep", "root\n")],
+        );
+    }
+}
+
+pub(crate) fn run_sync_delete_should_delete_only_negated_path_below_default_ignored_directory() {
+    let repo = git_worktree();
+    write_tree(&repo.root_path().join("shared"), &[("config", "root\n")]);
+    write_tree(
+        &repo.worktree_path().join("shared"),
+        &[
+            ("vendor/keep", "remove\n"),
+            ("vendor/mine", "local\n"),
+            ("vendor/nested/mine", "local\n"),
+        ],
+    );
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        r#"
+default_ignore = ["vendor"]
+sync = [{ source = "shared", delete = true, ignore = ["!vendor/keep"] }]
+"#,
+    );
+
+    treeboot()
+        .arg("run")
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success();
+
+    assert_tree(
+        &repo.worktree_path().join("shared"),
+        &[
+            ("config", "root\n"),
+            ("vendor/", ""),
+            ("vendor/mine", "local\n"),
+            ("vendor/nested/", ""),
+            ("vendor/nested/mine", "local\n"),
+        ],
+    );
+}
+
+pub(crate) fn run_include_should_not_select_ignored_directory_contents_with_unrelated_negation() {
+    let repo = git_worktree();
+    write_tree(
+        &repo.root_path().join("shared"),
+        &[
+            ("app/config.toml", "root\n"),
+            ("package/vendor/config.toml", "root\n"),
+            ("vendor/config.toml", "root\n"),
+        ],
+    );
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        r#"
+[[file]]
+operation = "copy"
+source = "shared"
+target = "copied"
+include = ["**/*.toml"]
+ignore = ["vendor", "!keep"]
+
+[[file]]
+operation = "sync"
+source = "shared"
+target = "synced"
+include = ["**/*.toml"]
+ignore = ["vendor", "!keep"]
+"#,
+    );
+
+    treeboot()
+        .arg("run")
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success();
+
+    for target in ["copied", "synced"] {
+        assert_tree(
+            &repo.worktree_path().join(target),
+            &[("app/", ""), ("app/config.toml", "root\n")],
+        );
+    }
+}
+
+pub(crate) fn run_include_should_select_only_included_paths_below_ignored_directory() {
+    let repo = git_worktree();
+    write_tree(
+        &repo.root_path().join("shared"),
+        &[
+            ("vendor/drop.toml", "root\n"),
+            ("vendor/keep/config.toml", "root\n"),
+            ("vendor/keep/notes.txt", "root\n"),
+        ],
+    );
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        r#"
+default_ignore = ["vendor"]
+copy = [{ source = "shared", target = "copied", include = ["**/*.toml"], ignore = ["!vendor/keep"] }]
+sync = [{ source = "shared", target = "synced", include = ["**/*.toml"], ignore = ["!vendor/keep"] }]
+"#,
+    );
+
+    treeboot()
+        .arg("run")
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success();
+
+    for target in ["copied", "synced"] {
+        assert_tree(
+            &repo.worktree_path().join(target),
+            &[
+                ("vendor/", ""),
+                ("vendor/keep/", ""),
+                ("vendor/keep/config.toml", "root\n"),
+            ],
+        );
+    }
 }
 
 pub(crate) fn run_sync_delete_should_reject_unsupported_bracket_patterns_before_side_effects() {

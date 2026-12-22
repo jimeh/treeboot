@@ -408,7 +408,7 @@ pub(crate) fn create_target_dir(
     Ok(())
 }
 
-fn ensure_target_ancestors(
+pub(crate) fn ensure_target_ancestors(
     operation: FileOperationKind,
     path: &Path,
     worktree_path: &Path,

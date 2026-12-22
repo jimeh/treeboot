@@ -292,7 +292,7 @@ fn ask_treeboot(entry: &str, paths: &[&str]) -> Option<Vec<TreebootAnswer>> {
         let path = Path::new(path);
         TreebootAnswer {
             included: [false, true].map(|is_dir| include.is_included(path, is_dir)),
-            ignored: [false, true].map(|is_dir| ignore.is_ignored(path, is_dir)),
+            ignored: [false, true].map(|is_dir| ignore.is_ignored(path, is_dir, false)),
             may_contain_matches: include.dir_may_contain_matches(path),
         }
     };

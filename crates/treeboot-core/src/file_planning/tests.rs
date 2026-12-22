@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::*;
 use crate::file_actions::FileAction;
+use crate::test_support::symlink_dir;
 use crate::validation::PlannedFileOperationParts;
 use crate::{
     ActionPlan, Error, FileOperationKind, PlanOrigin, PlannedFileOperation, PlannedFileStatus,
@@ -576,4 +577,211 @@ fn include_should_not_traverse_non_viable_ignored_directories_with_negation() {
 
     let group = result.expect("non-viable ignored directory should not be traversed");
     assert!(action_targets(&group.actions).contains(&"copy shared/docs/guide.md".to_owned()));
+}
+
+fn sync_delete_operation(root: &Path, worktree: &Path, ignore: &[&str]) -> PlannedFileOperation {
+    operation(FileOperationKind::Sync, root, worktree, "shared", "shared")
+        .with_compare(Some(crate::SyncCompare::Checksum))
+        .with_delete(Some(true))
+        .with_ignore(ignore.iter().map(ToString::to_string).collect())
+}
+
+fn write_files(root: &Path, files: &[&str]) {
+    for file in files {
+        let path = root.join(file);
+        fs::create_dir_all(path.parent().expect("file should have a parent"))
+            .expect("parent should be created");
+        fs::write(path, "same\n").expect("file should be written");
+    }
+}
+
+#[test]
+fn sync_delete_should_plan_each_deletion_once_across_nested_ignored_directories() {
+    let (root, worktree) = temp_workspace("delete-once");
+    write_files(
+        &root.join("shared"),
+        &[
+            "vendor/f",
+            "vendor/keep/f",
+            "vendor/keep/tmp/f",
+            "vendor/keep/tmp/back/f",
+        ],
+    );
+    write_files(
+        &worktree.join("shared"),
+        &[
+            "extra/f",
+            "mixed/f",
+            "mixed/vendor/f",
+            "vendor/f",
+            "vendor/mine",
+            "vendor/only/mine",
+            "vendor/keep/extra",
+            "vendor/keep/f",
+            "vendor/keep/whole/f",
+            "vendor/keep/tmp/f",
+            "vendor/keep/tmp/mine",
+            "vendor/keep/tmp/back/extra",
+            "vendor/keep/tmp/back/f",
+        ],
+    );
+    let operation = sync_delete_operation(
+        &root,
+        &worktree,
+        &[
+            "vendor",
+            "!vendor/keep",
+            "vendor/keep/tmp",
+            "!vendor/keep/tmp/back",
+        ],
+    );
+    let plan = plan(&root, &worktree, vec![operation.clone()]);
+
+    let group = plan_file_operation_group(&plan, &operation, FilePlanningOptions::default())
+        .expect("sync should plan");
+
+    let mut deletions = action_targets(&group.actions)
+        .into_iter()
+        .filter(|target| target.starts_with("delete "))
+        .collect::<Vec<_>>();
+    deletions.sort_unstable();
+    assert_eq!(
+        deletions,
+        [
+            "delete shared/extra",
+            "delete shared/mixed/f",
+            "delete shared/vendor/keep/extra",
+            "delete shared/vendor/keep/tmp/back/extra",
+            "delete shared/vendor/keep/whole",
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn sync_should_not_repair_metadata_below_ignored_directory_with_unrelated_negation() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (root, worktree) = temp_workspace("ignored-metadata");
+    for base in [&root, &worktree] {
+        write_files(&base.join("shared"), &["vendor/nested/f"]);
+    }
+    fs::set_permissions(
+        worktree.join("shared/vendor/nested"),
+        fs::Permissions::from_mode(0o700),
+    )
+    .expect("target directory permissions should change");
+    fs::set_permissions(
+        root.join("shared/vendor/nested"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .expect("source directory permissions should change");
+    let operation = sync_delete_operation(&root, &worktree, &["vendor", "!keep"]);
+    let plan = plan(&root, &worktree, vec![operation.clone()]);
+
+    let group = plan_file_operation_group(&plan, &operation, FilePlanningOptions::default())
+        .expect("sync should plan");
+
+    assert_eq!(action_targets(&group.actions), Vec::<String>::new());
+}
+
+#[test]
+fn include_should_not_materialize_parents_of_paths_ignored_through_their_directory() {
+    let (root, worktree) = temp_workspace("include-inherited-ignore");
+    write_files(
+        &root.join("shared"),
+        &["docs/guide.md", "package/vendor/guide.md"],
+    );
+    let operation = operation(
+        FileOperationKind::Copy,
+        &root,
+        &worktree,
+        "shared",
+        "shared",
+    )
+    .with_include(vec!["**/*.md".to_owned()])
+    .with_ignore(vec!["vendor".to_owned(), "!keep".to_owned()]);
+    let plan = plan(&root, &worktree, vec![operation.clone()]);
+
+    let group = plan_file_operation_group(&plan, &operation, FilePlanningOptions::default())
+        .expect("include copy should plan");
+
+    let targets = action_targets(&group.actions);
+    assert!(targets.contains(&"copy shared/docs/guide.md".to_owned()));
+    assert!(
+        !targets.iter().any(|target| target.contains("package")),
+        "parent of an ignored path should not be created: {targets:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn copy_should_not_inspect_target_below_ignored_directory_without_in_scope_paths() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (root, worktree) = temp_workspace("ignored-unreadable-target");
+    write_files(&root.join("shared"), &["vendor/nested/f"]);
+    let blocked = worktree.join("shared/vendor");
+    fs::create_dir_all(&blocked).expect("target directory should be created");
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000))
+        .expect("permissions should change");
+    let operation = operation(
+        FileOperationKind::Copy,
+        &root,
+        &worktree,
+        "shared",
+        "shared",
+    )
+    .with_ignore(vec!["vendor".to_owned(), "!keep".to_owned()]);
+    let plan = plan(&root, &worktree, vec![operation.clone()]);
+
+    let result = plan_file_operation_group(&plan, &operation, FilePlanningOptions::default());
+
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o755))
+        .expect("permissions should restore");
+    let group = result.expect("copy should not need the ignored target directory");
+    assert_eq!(action_targets(&group.actions), Vec::<String>::new());
+}
+
+#[test]
+fn reincluded_path_should_reject_ignored_target_parent_that_is_not_a_directory() {
+    for (kind, expected) in [
+        ("symlink", "target parent is a symlink"),
+        ("file", "target parent is not a directory"),
+    ] {
+        let (root, worktree) = temp_workspace(&format!("ignored-target-parent-{kind}"));
+        write_files(&root.join("shared"), &["vendor/nested/keep"]);
+        let outside = worktree.with_file_name("outside");
+        write_files(&outside, &["linked/nested/keep"]);
+        let blocked = outside.join("shared/vendor");
+        fs::create_dir(outside.join("shared")).expect("target directory should be created");
+        if kind == "symlink" {
+            symlink_dir(outside.join("linked"), &blocked).expect("symlink should be created");
+        } else {
+            fs::write(&blocked, "local\n").expect("target file should be written");
+        }
+
+        for operation_kind in [FileOperationKind::Copy, FileOperationKind::Sync] {
+            // Validation allows a target outside the worktree when configured,
+            // so the check must not depend on the worktree path.
+            let target = outside.join("shared");
+            let target = target.to_str().expect("target should be UTF-8");
+            let operation = operation(operation_kind, &root, &worktree, "shared", target)
+                .with_ignore(vec!["vendor".to_owned(), "!vendor/nested/keep".to_owned()]);
+            let plan = plan(&root, &worktree, vec![operation.clone()]);
+
+            let error =
+                plan_file_operation_group(&plan, &operation, FilePlanningOptions::default())
+                    .expect_err("target parent should be rejected");
+
+            assert!(
+                matches!(
+                    &error,
+                    Error::FileOperationConflict { path, message, .. }
+                        if path == &blocked && message == expected
+                ),
+                "{operation_kind:?} below a {kind}: {error:?}"
+            );
+        }
+    }
 }
