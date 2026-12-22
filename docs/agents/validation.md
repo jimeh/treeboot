@@ -44,6 +44,25 @@ targeted tasks and any mutation evidence required by the changed behavior.
 Preserve prior broad validation when the correction cannot invalidate it; do not
 restart `check` or `verify` after every narrow correction.
 
+### Git pattern parity
+
+On Linux, `test` and `test:core` include
+`crates/treeboot-core/src/path_filter/git_parity.rs`. It generates short `copy`
+and `sync` path patterns and compares treeboot with the `git` on `PATH`, which
+must be installed. A failure lists each pattern and path with both answers. Fix
+the difference or reject the pattern form; do not exclude it from the test.
+
+The test also pins how many patterns it generates and how many treeboot accepts.
+Update those counts only for a deliberate change to the generated patterns or to
+which patterns are accepted, and check that the spec describes the latter.
+
+After changing path matching or updating `ignore` or `globset`, also run the
+slower comparison of longer patterns, which no other task runs:
+
+```sh
+mise run test:git-parity
+```
+
 ### Check
 
 Use once on the intended handoff head for most code changes:
