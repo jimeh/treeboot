@@ -417,21 +417,32 @@ fn preserved_source_link_should_normalize_absolute_root_local_targets() {
 
 #[test]
 fn relative_path_should_lead_from_one_path_to_the_other() {
-    let paths = short_paths(4);
-    let mut resolved = 0;
-    for from in paths.iter().map(Path::new) {
-        for to in paths.iter().map(Path::new) {
-            let Some(relative) = relative_path(from, to) else {
-                continue;
-            };
-            resolved += 1;
-            assert_eq!(
-                destination(&from.join(&relative)),
-                destination(to),
-                "from {from:?} to {to:?}: {relative:?}"
-            );
-        }
+    fn steps(path: &Path) -> Vec<Component<'_>> {
+        path.components()
+            .filter(|component| *component != Component::CurDir)
+            .collect()
     }
 
-    assert!(resolved > 0, "some pairs should have a relative path");
+    let paths = short_paths(4);
+    // Joining a name to `//` makes a network path on Windows.
+    let starts = paths.iter().filter(|path| !path.starts_with("//"));
+    for from in starts.map(Path::new) {
+        for to in paths.iter().map(Path::new) {
+            let (from_steps, to_steps) = (steps(from), steps(to));
+            let comparable = from_steps.first() == to_steps.first()
+                && !from_steps.contains(&Component::ParentDir)
+                && !to_steps.contains(&Component::ParentDir);
+            let relative = relative_path(from, to);
+            assert_eq!(relative.is_some(), comparable, "from {from:?} to {to:?}");
+
+            if let Some(relative) = relative {
+                assert!(relative.is_relative(), "from {from:?} to {to:?}");
+                assert_eq!(
+                    destination(&from.join(&relative)),
+                    destination(to),
+                    "from {from:?} to {to:?}: {relative:?}"
+                );
+            }
+        }
+    }
 }

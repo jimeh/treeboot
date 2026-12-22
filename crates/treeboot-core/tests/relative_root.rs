@@ -7,8 +7,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use treeboot_core::{
-    ActionPlan, ActionPlanOptions, ExecuteOptions, Executor, FileOperation, FileOperationKind,
-    OutputEvent, PlanOrigin, Reporter, SourceSpan, Worktree,
+    ActionPlan, ActionPlanOptions, ExecuteOptions, Executor, FileOperation, OutputEvent,
+    PlanOrigin, Reporter, SourceSpan, Worktree,
 };
 
 struct Discard;
@@ -19,23 +19,33 @@ impl Reporter for Discard {
     }
 }
 
-fn apply(context: &Worktree, kind: FileOperationKind, operation: FileOperation) {
-    let plan = ActionPlan::from_file_operations(
-        context,
-        PlanOrigin::Manual { operation: kind },
-        &[operation],
-        ActionPlanOptions::default(),
-    )
-    .expect("plan should build");
+fn plan(context: &Worktree, operation: FileOperation, options: ActionPlanOptions) -> ActionPlan {
+    let origin = PlanOrigin::Manual {
+        operation: operation.operation,
+    };
+    ActionPlan::from_file_operations(context, origin, &[operation], options)
+        .expect("plan should build")
+}
+
+fn execute(plan: &ActionPlan) -> treeboot_core::Result<()> {
     Executor::new(ExecuteOptions::default())
-        .execute(&plan, &mut Discard)
-        .expect("plan should execute");
+        .execute(plan, &mut Discard)
+        .map(drop)
+}
+
+fn context(root: &str, worktree: PathBuf) -> Worktree {
+    Worktree::from_parts(
+        PathBuf::from(root),
+        worktree,
+        "main".to_owned(),
+        BTreeMap::new(),
+    )
 }
 
 /// With the working directory at `base/a/b`, the root `../../root` is
 /// `base/root`. Dropping the `../..` would give the decoy `base/a/b/root`.
 #[test]
-fn file_operations_should_read_from_a_root_two_levels_up() {
+fn file_operations_should_read_from_a_root_above_the_working_directory() {
     let temp = tempfile::TempDir::new().expect("tempdir should be created");
     let base = temp.path();
     let cwd = base.join("a/b");
@@ -51,23 +61,20 @@ fn file_operations_should_read_from_a_root_two_levels_up() {
     fs::create_dir_all(worktree.join("shared")).expect("target should be created");
     fs::write(worktree.join("shared/kept"), "right").expect("target should be written");
     fs::write(worktree.join("shared/stale"), "").expect("target should be written");
+    let original_cwd = std::env::current_dir().expect("working directory should be readable");
     std::env::set_current_dir(&cwd).expect("working directory should change");
 
-    let context = Worktree::from_parts(
-        PathBuf::from("../../root"),
-        PathBuf::from("worktree"),
-        "main".to_owned(),
-        BTreeMap::new(),
-    );
+    let two_up = context("../../root", PathBuf::from("worktree"));
     let span = SourceSpan::new(0, 0, 1, 1);
-    let copy = FileOperation::copy(&context, ".env", ".env", span)
+    let copy = FileOperation::copy(&two_up, ".env", ".env", span)
         .expect("copy operation should normalize");
-    let sync = FileOperation::sync(&context, "shared", "shared", span)
+    let sync = FileOperation::sync(&two_up, "shared", "shared", span)
         .and_then(|operation| operation.with_delete(true))
         .expect("sync operation should normalize");
-    apply(&context, FileOperationKind::Copy, copy);
-    apply(&context, FileOperationKind::Sync, sync);
-
+    for operation in [copy, sync] {
+        execute(&plan(&two_up, operation, ActionPlanOptions::default()))
+            .expect("plan should execute");
+    }
     let contents = [".env", "shared/file", "shared/kept", "shared/stale"]
         .map(|path| fs::read_to_string(worktree.join(path)).ok());
     assert_eq!(
@@ -75,24 +82,53 @@ fn file_operations_should_read_from_a_root_two_levels_up() {
         [Some("right"), Some("right"), Some("right"), None]
     );
 
+    // The root `..` is `base/a`, so this allowed source is outside it even
+    // though `../../root/.env` starts with `..`.
+    let one_up = context("..", PathBuf::from("worktree"));
+    let outside = FileOperation::copy(&one_up, "../root/.env", "outside", span)
+        .expect("copy operation should normalize");
+    let options = ActionPlanOptions {
+        dangerously_allow_sources_outside_root: true,
+        ..ActionPlanOptions::default()
+    };
+    execute(&plan(&one_up, outside, options)).expect("an allowed outside source should copy");
+    assert_eq!(
+        fs::read_to_string(worktree.join("outside")).expect("target should be written"),
+        "right"
+    );
+
     #[cfg(unix)]
     {
-        let context = Worktree::from_parts(
-            PathBuf::from("../../root"),
-            fs::canonicalize(&worktree).expect("worktree should canonicalize"),
-            "main".to_owned(),
-            BTreeMap::new(),
-        );
-        std::os::unix::fs::symlink("../.env", base.join("root/shared/link"))
-            .expect("source symlink should be created");
-        let link = FileOperation::copy(&context, "shared/link", "nested/shared/link", span)
-            .expect("copy operation should normalize");
-        apply(&context, FileOperationKind::Copy, link);
+        use std::os::unix::fs::symlink;
 
+        let two_up = context(
+            "../../root",
+            fs::canonicalize(&worktree).expect("worktree should canonicalize"),
+        );
+        symlink("../.env", base.join("root/shared/link"))
+            .expect("source symlink should be created");
+        let link = FileOperation::copy(&two_up, "shared/link", "nested/shared/link", span)
+            .expect("copy operation should normalize");
+        execute(&plan(&two_up, link, ActionPlanOptions::default())).expect("plan should execute");
         // The rewritten link leads to the worktree's `.env`.
         assert_eq!(
             fs::read_link(worktree.join("nested/shared/link")).expect("link should be created"),
             PathBuf::from("../../.env")
         );
+
+        // A source directory swapped for a link out of the root after planning.
+        let swapped = FileOperation::copy(&two_up, "shared/file", "swapped", span)
+            .expect("copy operation should normalize");
+        let swapped = plan(&two_up, swapped, ActionPlanOptions::default());
+        fs::rename(base.join("root/shared"), base.join("moved")).expect("source should move");
+        symlink(base.join("moved"), base.join("root/shared")).expect("link should be created");
+        let error = execute(&swapped).expect_err("a source outside the root should be refused");
+        assert!(
+            error.to_string().contains("resolves outside root"),
+            "unexpected error: {error}"
+        );
     }
+
+    // Windows cannot remove the temporary directory while it is in use.
+    std::env::set_current_dir(original_cwd).expect("working directory should be restored");
 }

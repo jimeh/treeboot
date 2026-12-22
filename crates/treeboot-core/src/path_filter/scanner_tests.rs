@@ -40,20 +40,28 @@ fn assert_holds(check: impl Fn(&str) -> bool) {
 #[test]
 fn trimming_should_remove_exactly_the_unescaped_trailing_spaces() {
     assert_holds(|text| {
-        let trimmed = trim_trailing_unescaped_spaces(text);
-        let removed = &text[trimmed.len()..];
-        let kept_space_is_escaped = trimmed.strip_suffix(' ').is_none_or(|before| {
+        let escapes_next = |before: &str| {
             let backslashes = before.len() - before.trim_end_matches('\\').len();
             backslashes % 2 == 1
-        });
+        };
+        let trimmed = trim_trailing_unescaped_spaces(text);
+        let removed = &text[trimmed.len()..];
 
-        removed.bytes().all(|byte| byte == b' ') && kept_space_is_escaped
+        removed.bytes().all(|byte| byte == b' ')
+            && (removed.is_empty() || !escapes_next(trimmed))
+            && trimmed.strip_suffix(' ').is_none_or(escapes_next)
     });
 }
 
 #[test]
-fn split_segments_should_rebuild_the_pattern() {
-    assert_holds(|text| split_path_segments(text).join("/") == text);
+fn split_segments_should_break_only_at_slashes() {
+    assert_holds(|text| {
+        let segments = split_path_segments(text);
+
+        // Only a bracket expression can hold a `/` that does not split.
+        segments.join("/") == text
+            && (text.contains('[') || segments.into_iter().eq(text.split('/')))
+    });
 }
 
 #[test]

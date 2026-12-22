@@ -739,7 +739,11 @@ fn ensure_source_file_safe(
         );
     }
 
-    let source_should_stay_in_root = source_path.starts_with(root_path);
+    // A relative source is already normalized, so a `..` left after the root
+    // climbs above it: `../../file` is outside the root `..`.
+    let source_should_stay_in_root = source_path
+        .strip_prefix(root_path)
+        .is_ok_and(|rest| source_path.is_absolute() || !rest.starts_with(".."));
     let source_path =
         paths::canonicalize(source_path).map_err(|source| Error::FileOperationIo {
             operation: operation.as_str(),
