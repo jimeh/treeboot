@@ -1930,8 +1930,10 @@ selected source and target paths during directory sync. Configure `include`, or
 use `--include`, to narrow directory sync to selected source paths; a non-empty
 `include` list cannot be combined with `delete = true`. Source symlinks are
 preserved by default when they are safe. An existing target symlink is unchanged
-only when its text is exactly the text that sync would write. For example, sync
-replaces a link to `file/` with a link to `file`.
+only when its text is exactly the
+[text that sync would write](#symlinks-inside-copy-and-sync). For example, sync
+replaces a link to `file/` with a link to `file` when the source link reads
+`file`.
 
 `treeboot sync` exposes `--target`, `--required`, `--compare`, `--delete`,
 `--no-delete`, `--symlinks`, `--include`, `--ignore`, `--ignore-metadata`,
@@ -2394,13 +2396,17 @@ symlink, changes the planned target, cannot be resolved, or resolves outside
 the worktree link. When source and target layouts differ, treeboot rewrites
 copied symlinks to point at the analogous worktree destination when it can.
 Root-local symlink targets are mapped by root-relative path into the worktree
-before treeboot computes the destination symlink. When no rewrite is needed,
-treeboot preserves the symlink target text. For a safe, resolvable root-local
-source symlink, treeboot prints a warning if its final worktree referent does
-not exist and will not be created by the current run, including as the parent
-directory of another path. This warning does not apply to a dangling source
-symlink, which fails validation. Projects that need custom symlink handling
-should use a configured command.
+before treeboot computes the destination symlink. The rewritten text is the
+relative path from the directory of the worktree link to that destination,
+without `.` components and without repeated or trailing separators. No rewrite
+is needed when the source text differs from that path only in separators and `.`
+components, as `dir/` or `./dir` does from `dir`. Then treeboot preserves the
+symlink target text. For a safe, resolvable root-local source symlink, treeboot
+prints a warning if its final worktree referent does not exist and will not be
+created by the current run, including as the parent directory of another path.
+This warning does not apply to a dangling source symlink, which fails
+validation. Projects that need custom symlink handling should use a configured
+command.
 
 ### File metadata preservation
 
@@ -2427,11 +2433,12 @@ modified time remains part of the default sync idempotency contract because
 `compare = "metadata"` compares size and modified time for content drift.
 
 A target file that is read-only does not prevent treeboot from repairing its
-metadata. Permission preservation failures are operation failures. Owner and
-group preservation is best-effort when the operating system denies ownership
-changes, because unprivileged users often cannot set arbitrary owners or groups.
-In that case treeboot reports a warning and continues. Other unexpected
-ownership errors are operation failures.
+metadata. When such a repair fails, the file must stay read-only. Permission
+preservation failures are operation failures. Owner and group preservation is
+best-effort when the operating system denies ownership changes, because
+unprivileged users often cannot set arbitrary owners or groups. In that case
+treeboot reports a warning and continues. Other unexpected ownership errors are
+operation failures.
 
 This metadata contract is intentionally narrower than archive copying. treeboot
 does not preserve ACLs, extended attributes, resource forks, file flags,
