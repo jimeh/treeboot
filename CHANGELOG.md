@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.17.1](https://github.com/jimeh/treeboot/compare/v0.17.0...v0.17.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* keep the existing file when `copy --force` or `sync` cannot read the file that should replace it ([#178](https://github.com/jimeh/treeboot/issues/178)) ([26172b0](https://github.com/jimeh/treeboot/commit/26172b0baa2770b1eed364bce86ec76ff564bc49))
+* let `sync` repair the metadata of read-only files on Windows ([#183](https://github.com/jimeh/treeboot/issues/183)) ([6444e88](https://github.com/jimeh/treeboot/commit/6444e88d7931f1fc9cef31acd8c434f019fc8306))
+* let `sync` replace links that differ from the source only by a trailing slash ([#183](https://github.com/jimeh/treeboot/issues/183)) ([6444e88](https://github.com/jimeh/treeboot/commit/6444e88d7931f1fc9cef31acd8c434f019fc8306))
+* stop `copy` and `sync` from overwriting or deleting ignored files whose names differ only in case or Unicode form ([#182](https://github.com/jimeh/treeboot/issues/182)) ([cd210dd](https://github.com/jimeh/treeboot/commit/cd210ddb938fbfe102dd8e6698f08e8c248fc93e))
+* stop `copy` and `sync` from rewriting links such as `./dir` and `dir/` to `dir` ([#183](https://github.com/jimeh/treeboot/issues/183)) ([6444e88](https://github.com/jimeh/treeboot/commit/6444e88d7931f1fc9cef31acd8c434f019fc8306))
+* stop `sync` and `copy` from deleting or overwriting files in ignored directories when an ignore list has a `!` rule ([#180](https://github.com/jimeh/treeboot/issues/180)) ([4348860](https://github.com/jimeh/treeboot/commit/434886036682c27a7f32afba92b5ccd7d0fd59ca))
+* **treeboot-core:** read `copy` and `sync` sources from the right directory when a caller's relative root starts with `../..` ([#178](https://github.com/jimeh/treeboot/issues/178)) ([26172b0](https://github.com/jimeh/treeboot/commit/26172b0baa2770b1eed364bce86ec76ff564bc49))
+
 ## [0.17.0](https://github.com/jimeh/treeboot/compare/v0.16.0...v0.17.0) (2026-12-10)
 
 
