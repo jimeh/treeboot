@@ -629,8 +629,8 @@ pub(crate) fn copy_file_with_metadata_with_policy(
     )
 }
 
-/// Writes the content of a source and then its metadata to `target_file`, which
-/// is newly created and open at `target`.
+/// Writes the content and metadata of a source to `target_file`, which is newly
+/// created and open at `target`.
 fn write_file<R: Read>(
     operation: FileOperationKind,
     mut source_file: SourceFile<R>,
@@ -639,18 +639,23 @@ fn write_file<R: Read>(
     metadata_policy: MetadataPolicy,
     reporter: Option<&mut dyn Reporter>,
 ) -> Result<Option<crate::BootstrapWarning>> {
+    let metadata = &source_file.metadata;
+    // Before the content, so that a group that is about to lose access never has
+    // it.
+    let ownership_warning =
+        apply_ownership(operation, target, metadata, metadata_policy, reporter)?;
     io::copy(&mut source_file.file, &mut target_file)
         .map_err(|source| target.io_error(operation, source))?;
     drop(target_file);
-
-    apply_metadata_from_source(
+    apply_times_and_permissions(
         operation,
         target,
-        &source_file.metadata,
+        metadata,
         metadata_policy,
         MetadataTarget::File,
-        reporter,
-    )
+    )?;
+
+    Ok(ownership_warning)
 }
 
 pub(crate) fn apply_metadata(
@@ -681,6 +686,17 @@ fn apply_metadata_from_source(
     reporter: Option<&mut dyn Reporter>,
 ) -> Result<Option<crate::BootstrapWarning>> {
     let ownership_warning = apply_ownership(operation, target, metadata, policy, reporter)?;
+    apply_times_and_permissions(operation, target, metadata, policy, target_kind)?;
+    Ok(ownership_warning)
+}
+
+fn apply_times_and_permissions(
+    operation: FileOperationKind,
+    target: TargetFile<'_>,
+    metadata: &Metadata,
+    policy: MetadataPolicy,
+    target_kind: MetadataTarget,
+) -> Result<()> {
     if target_kind == MetadataTarget::File {
         apply_file_times(operation, target, metadata)?;
     }
@@ -688,7 +704,7 @@ fn apply_metadata_from_source(
         fs::set_permissions(target.path, metadata.permissions())
             .map_err(|source| target.io_error(operation, source))?;
     }
-    Ok(ownership_warning)
+    Ok(())
 }
 
 fn apply_file_times(

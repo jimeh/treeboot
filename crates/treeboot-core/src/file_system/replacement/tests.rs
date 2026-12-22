@@ -188,11 +188,15 @@ fn assert_io_error<T: std::fmt::Debug>(result: Result<T>, expected_path: &Path) 
 }
 
 #[track_caller]
-fn assert_directory_conflict<T: std::fmt::Debug>(result: Result<T>, expected_path: &Path) {
+fn assert_conflict<T: std::fmt::Debug>(
+    result: Result<T>,
+    expected_path: &Path,
+    expected_message: &str,
+) {
     match result {
         Err(Error::FileOperationConflict { path, message, .. }) => {
             assert_eq!(path, expected_path);
-            assert_eq!(message, "target is a directory");
+            assert_eq!(message, expected_message);
         }
         other => panic!("expected a conflict, got {other:?}"),
     }
@@ -348,6 +352,76 @@ fn staged_file_should_not_be_readable_more_widely_than_the_target() {
     }
 }
 
+/// With permissions ignored, the group can read the staged file.
+#[cfg(unix)]
+#[test]
+fn staged_file_should_have_its_group_before_its_content() {
+    use std::os::unix::fs::{MetadataExt, chown};
+
+    let fixture = Fixture::new(Target::File);
+    let groups = std::process::Command::new("id")
+        .arg("-G")
+        .output()
+        .expect("id should run");
+    let own_group = fixture.source_metadata().gid();
+    let Some(other_group) = String::from_utf8_lossy(&groups.stdout)
+        .split_whitespace()
+        .filter_map(|group| group.parse().ok())
+        .find(|group| *group != own_group)
+    else {
+        // Only root could give the source another group.
+        return;
+    };
+    chown(fixture.temp.path().join("source"), None, Some(other_group))
+        .expect("source group should be set");
+    let staged_group = Cell::new(None);
+    let end = || {
+        let staged = fixture.staged().expect("file should be staged");
+        staged_group.set(Some(fs::metadata(staged)?.gid()));
+        Ok(0)
+    };
+
+    replace_file(
+        COPY,
+        source(end, fixture.source_metadata()),
+        &fixture.target(),
+        &fixture.worktree(),
+        MetadataPolicy {
+            permissions: false,
+            ..MetadataPolicy::default()
+        },
+        None,
+    )
+    .expect("target should be replaced");
+
+    assert_eq!(staged_group.get(), Some(other_group));
+}
+
+#[test]
+fn parent_swapped_for_a_link_before_publishing_should_be_refused() {
+    let fixture = Fixture::new(Target::File);
+    let staged = fixture.stage_file("new");
+    let moved = fixture.temp.path().join("moved");
+    fs::rename(fixture.worktree(), &moved).expect("worktree should move");
+    symlink_dir(fixture.temp.path().join("linked"), fixture.worktree())
+        .expect("worktree should become a link");
+
+    let result = publish(
+        COPY,
+        staged,
+        &fixture.target(),
+        &fixture.worktree(),
+        &rename_entry,
+    );
+
+    assert_conflict(result, &fixture.worktree(), "target parent is a symlink");
+    fixture.assert_linked_untouched();
+    assert_eq!(
+        fs::read_to_string(moved.join("target")).expect("target should be kept"),
+        "old"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn ownership_warning_should_name_the_target() {
@@ -419,12 +493,12 @@ fn target_directory_should_be_refused_and_kept() {
         MetadataPolicy::default(),
         None,
     );
-    assert_directory_conflict(copied, &target);
+    assert_conflict(copied, &target, "target is a directory");
     let linked = replace_with_symlink(COPY, Path::new("new"), false, &target, &worktree);
-    assert_directory_conflict(linked, &target);
+    assert_conflict(linked, &target, "target is a directory");
     let staged = fixture.stage_file("new");
     let exchanged = publish_by_exchange(COPY, staged, &target, &rename_entry);
-    assert_directory_conflict(exchanged, &target);
+    assert_conflict(exchanged, &target, "target is a directory");
 
     assert_eq!(fixture.names(), ["target"]);
     assert_eq!(
