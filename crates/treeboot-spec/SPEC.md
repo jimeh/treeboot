@@ -1800,7 +1800,7 @@ normal command-start `allow_failure` policy.
 | Copy or sync encounters an unsafe source symlink            | Fail before any file operation or command runs.                 |
 | Copy or sync source file leaves the root path before apply  | Fail that operation before mutating the target.                 |
 | Copy or sync source file changes type or cannot be opened   | Fail that operation before mutating the target.                 |
-| Preserved source symlink changes the planned link at apply  | Fail that operation before mutating the target.                 |
+| Preserved source symlink would give another link at apply   | Fail that operation before mutating the target.                 |
 | Strict mode with any sync operation                         | Fail before any file operation or command runs.                 |
 | `--dry-run`                                                 | Print the validation error, change no files, and exit non-zero. |
 
@@ -2392,22 +2392,23 @@ validation under [Path ignore rules](#path-ignore-rules) and
 [Path include rules](#path-include-rules). Preserved source symlinks are
 rechecked immediately before target mutation; if the source stops being a
 symlink, now gives a worktree link with different text or a different
-destination, cannot be resolved, or resolves outside `TREEBOOT_ROOT_PATH`,
-treeboot fails the operation before creating or replacing the worktree link.
-When source and target layouts differ, treeboot rewrites copied symlinks to
-point at the analogous worktree destination when it can. Root-local symlink
-targets are mapped by root-relative path into the worktree before treeboot
-computes the destination symlink. The rewritten text is the relative path from
-the directory of the worktree link to that destination, without `.` components
-and without repeated or trailing separators, or `.` when the destination is that
-directory itself. No rewrite is needed when the source text differs from that
-path only in separators and `.` components, as `dir/` or `./dir` does from
-`dir`. Then treeboot preserves the symlink target text. For a safe, resolvable
-root-local source symlink, treeboot prints a warning if its final worktree
-referent does not exist and will not be created by the current run, including as
-the parent directory of another path. This warning does not apply to a dangling
-source symlink, which fails validation. Projects that need custom symlink
-handling should use a configured command.
+destination, has a target that changed between a file and a directory, cannot be
+resolved, or resolves outside `TREEBOOT_ROOT_PATH`, treeboot fails the operation
+before creating or replacing the worktree link. When source and target layouts
+differ, treeboot rewrites copied symlinks to point at the analogous worktree
+destination when it can. Root-local symlink targets are mapped by root-relative
+path into the worktree before treeboot computes the destination symlink. The
+rewritten text is the relative path from the directory of the worktree link to
+that destination, without `.` components and without repeated or trailing
+separators, or `.` when the destination is that directory itself. No rewrite is
+needed when the source text differs from that path only in separators and `.`
+components, as `dir/` or `./dir` does from `dir`. Then treeboot preserves the
+symlink target text. For a safe, resolvable root-local source symlink, treeboot
+prints a warning if its final worktree referent does not exist and will not be
+created by the current run, including as the parent directory of another path.
+This warning does not apply to a dangling source symlink, which fails
+validation. Projects that need custom symlink handling should use a configured
+command.
 
 ### File metadata preservation
 
