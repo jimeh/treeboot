@@ -211,6 +211,10 @@ run = [
   "cargo test -p treeboot-core --doc --all-features --locked",
 ]
 
+[tasks."test:git-parity"]
+description = "Compare longer path patterns with Git (Linux only, slow)"
+run = "cargo test -p treeboot-core --lib --all-features --locked -- --ignored git_parity"
+
 [tasks."test:cli"]
 description = "Run treeboot CLI tests"
 run = "cargo test -p treeboot --all-targets --all-features --locked"

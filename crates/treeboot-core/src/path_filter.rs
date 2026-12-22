@@ -961,6 +961,9 @@ pub(crate) fn include_matches_any_source_path(
     subtree_contains_included(source_root, source_root, include, None)
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod git_parity;
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
