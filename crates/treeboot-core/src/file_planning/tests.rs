@@ -797,12 +797,16 @@ fn sync_should_not_repair_metadata_of_ignored_target_with_another_spelling() {
     }
     write_files(&root.join("shared"), &["Local.env", "Vendor/f"]);
     write_files(&worktree.join("shared"), &["local.env", "vendor/f"]);
-    for (path, mode) in [("local.env", 0o600), ("vendor/f", 0o600), ("vendor", 0o700)] {
-        fs::set_permissions(
-            worktree.join("shared").join(path),
-            fs::Permissions::from_mode(mode),
-        )
-        .expect("target permissions should change");
+    for (path, mode) in [
+        (root.join("shared/Local.env"), 0o644),
+        (root.join("shared/Vendor/f"), 0o644),
+        (root.join("shared/Vendor"), 0o755),
+        (worktree.join("shared/local.env"), 0o600),
+        (worktree.join("shared/vendor/f"), 0o600),
+        (worktree.join("shared/vendor"), 0o700),
+    ] {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))
+            .expect("permissions should change");
     }
     let operation = sync_delete_operation(&root, &worktree, &["vendor", "local.env"]);
     let plan = plan(&root, &worktree, vec![operation.clone()]);
@@ -909,6 +913,43 @@ fn include_should_not_materialize_parents_of_paths_ignored_under_the_target_spel
 
     let group = plan_file_operation_group(&plan, &operation, FilePlanningOptions::default())
         .expect("include copy should plan");
+
+    assert_eq!(action_targets(&group.actions), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[test]
+fn include_should_not_look_below_directory_ignored_under_the_target_spelling() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (root, worktree) = temp_workspace("alias-include-scan");
+    if !case_aliases(&worktree) {
+        return;
+    }
+    write_files(&root.join("shared"), &["docs/Vendor/File.md"]);
+    let docs = worktree.join("shared/docs");
+    write_files(&docs, &["vendor/file.md"]);
+    // The name that `File.md` reaches is ambiguous, but nothing needs it.
+    fs::hard_link(docs.join("vendor/file.md"), docs.join("vendor/other"))
+        .expect("hard link should be created");
+    // Drifted metadata shows whether `docs` counts as a needed parent.
+    for (path, mode) in [(root.join("shared/docs"), 0o755), (docs, 0o700)] {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))
+            .expect("permissions should change");
+    }
+    let operation = operation(
+        FileOperationKind::Sync,
+        &root,
+        &worktree,
+        "shared",
+        "shared",
+    )
+    .with_include(vec!["**/*.md".to_owned()])
+    .with_ignore(vec!["vendor/".to_owned()]);
+    let plan = plan(&root, &worktree, vec![operation.clone()]);
+
+    let group = plan_file_operation_group(&plan, &operation, FilePlanningOptions::default())
+        .expect("sync should plan");
 
     assert_eq!(action_targets(&group.actions), Vec::<String>::new());
 }

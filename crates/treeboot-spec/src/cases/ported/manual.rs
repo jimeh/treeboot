@@ -615,8 +615,11 @@ fn assert_sync_delete(
     );
     for path in deleted {
         let path = format!(" {}", display_path(path));
+        // Where names differ only in case, output may use either spelling.
         assert!(
-            reported.iter().any(|line| line.ends_with(&path)),
+            reported
+                .iter()
+                .any(|line| line.to_lowercase().ends_with(&path.to_lowercase())),
             "dry run should report deleting{path}: {reported:?}"
         );
     }
@@ -872,6 +875,63 @@ pub(crate) fn sync_delete_should_reinclude_below_ignored_target_with_another_spe
         &before,
         &tree_with_separate_names(&kept, aliased, &separate),
     );
+}
+
+pub(crate) fn ambiguous_target_spelling_should_fail_before_side_effects() {
+    let repo = git_worktree();
+    let aliased = names_alias(repo.worktree_path(), "vendor", "Vendor");
+    write_tree(
+        &repo.root_path().join("shared"),
+        &[("Local.env", "root version\n"), ("config", "root\n")],
+    );
+    let target = repo.worktree_path().join("shared");
+    let before = [("local.env", "local\n"), ("other.env", "local\n")];
+    write_tree(&target, &before[..1]);
+    std::fs::hard_link(target.join("local.env"), target.join("other.env"))
+        .expect("hard link should be created");
+
+    let assert = treeboot()
+        .args(["sync", "shared", "--ignore", "local.env"])
+        .current_dir(repo.worktree_path())
+        .assert();
+
+    if aliased {
+        assert.failure();
+        assert_tree(&target, &before);
+    } else {
+        assert.success();
+    }
+}
+
+pub(crate) fn include_should_not_create_parents_of_path_ignored_under_target_spelling() {
+    let repo = git_worktree();
+    let aliased = names_alias(repo.worktree_path(), "vendor", "Vendor");
+    write_tree(
+        &repo.root_path().join("shared"),
+        &[("Vendor/docs/guide.md", "root\n"), ("readme.md", "root\n")],
+    );
+    let target = repo.worktree_path().join("shared");
+    let kept = [("vendor/", ""), ("vendor/mine", "local\n")];
+    write_tree(&target, &kept);
+
+    treeboot()
+        .args(["sync", "shared", "--include", "**/*.md"])
+        .args(["--ignore", "/vendor/docs/*"])
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success();
+
+    let mut expected = tree_with_separate_names(
+        &kept,
+        aliased,
+        &[
+            ("Vendor/", ""),
+            ("Vendor/docs/", ""),
+            ("Vendor/docs/guide.md", "root\n"),
+        ],
+    );
+    expected.push(("readme.md", "root\n"));
+    assert_tree(&target, &expected);
 }
 
 pub(crate) fn sync_delete_should_keep_ignored_target_with_another_unicode_form() {

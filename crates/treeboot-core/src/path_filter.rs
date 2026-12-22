@@ -901,8 +901,9 @@ fn utf8_components(relative: &Path) -> Option<Vec<&str>> {
 /// with proper operation context.
 ///
 /// `ignore` judges the source spelling of each path. `target_ignored` is asked
-/// about each source-relative path, and whether it is a directory, that would
-/// otherwise be in scope, and returns whether the target spelling is ignored.
+/// about a source-relative path, and whether it is a directory, when the source
+/// spelling does not settle whether the path is in scope or has to be entered.
+/// It returns whether the target spelling is ignored.
 ///
 /// `dir_path` itself must not be ignored under its source spelling.
 pub(crate) fn subtree_contains_included(
@@ -951,9 +952,8 @@ fn subtree_contains_in_scope(
         let included = ancestor_included || include.is_included(relative, is_dir);
         let source_ignored =
             ignore.is_some_and(|rules| rules.is_ignored(relative, is_dir, dir_ignored));
-        let ignored = source_ignored || (included && target_ignored(relative, is_dir));
 
-        if included && !ignored {
+        if included && !source_ignored && !target_ignored(relative, is_dir) {
             return true;
         }
 
@@ -961,8 +961,14 @@ fn subtree_contains_in_scope(
             continue;
         }
 
-        let unreachable_ignored_dir = ignored && !ignore.is_some_and(PathIgnoreRules::has_negation);
-        if unreachable_ignored_dir || (!included && !include.dir_may_contain_matches(relative)) {
+        if !included && !include.dir_may_contain_matches(relative) {
+            continue;
+        }
+        // Planning never enters an ignored directory without a negation. An
+        // included directory only gets here when it is ignored.
+        if !ignore.is_some_and(PathIgnoreRules::has_negation)
+            && (source_ignored || included || target_ignored(relative, true))
+        {
             continue;
         }
 

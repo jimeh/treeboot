@@ -2191,7 +2191,9 @@ alternative short names, a source path can reach an existing target entry whose
 name is spelled differently. Every path below a directory source therefore has
 two spellings, both relative to the operation:
 
-- The source spelling consists of the names in the source tree.
+- The source spelling consists of the names in the source tree. Where a target
+  path has no source entry, its source spelling is its own name below its parent
+  directory's source spelling.
 - The target spelling consists of the names that the existing target entries
   have in their directories. Where a path has no target entry, its target
   spelling uses the name that `copy` or `sync` would create, which is the source
@@ -2219,6 +2221,8 @@ A `!` pattern has to re-include a path under every spelling that is ignored. In
 the example, `["vendor/", "!/vendor/keep"]` re-includes the source path
 `Vendor/keep`, because only its target spelling is ignored.
 `["vendor/", "!/Vendor/keep"]` does not re-include it.
+
+Output may report a target path in either spelling.
 
 Unsafe source-symlink validation considers only the source spelling, so a target
 entry's name never makes an unsafe source symlink acceptable.

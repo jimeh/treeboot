@@ -1,7 +1,7 @@
 use tempfile::TempDir;
 
 use super::*;
-use crate::test_support::{case_aliases, unicode_aliases};
+use crate::test_support::{case_aliases, symlink_file, unicode_aliases};
 
 const SYNC: FileOperationKind = FileOperationKind::Sync;
 
@@ -58,18 +58,15 @@ fn target_names_should_find_a_name_in_another_unicode_form() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn target_names_should_name_an_aliased_symlink_rather_than_its_target() {
-    use crate::test_support::symlink_dir;
-
     let root = temp_dir();
     if !case_aliases(root.path()) {
         return;
     }
     fs::write(root.path().join("file"), "").expect("file should be written");
-    symlink_dir("file", root.path().join("link")).expect("symlink should be created");
-    symlink_dir("missing", root.path().join("dangling")).expect("symlink should be created");
+    symlink_file("file", root.path().join("link")).expect("symlink should be created");
+    symlink_file("missing", root.path().join("dangling")).expect("symlink should be created");
 
     for (source, target) in [("Link", "link"), ("Dangling", "dangling")] {
         assert_eq!(
