@@ -509,6 +509,50 @@ pub(crate) fn sync_should_preserve_equivalent_symlink_text() {
     }
 }
 
+pub(crate) fn copy_and_sync_should_reject_source_symlink_to_file_with_trailing_separator() {
+    let repo = git_worktree();
+    let source = repo.root_path().join("shared");
+    write_tree(&source, &[("file", "new\n")]);
+    symlink_file(
+        format!("file{}", std::path::MAIN_SEPARATOR),
+        source.join("broken"),
+    );
+    assert!(std::fs::read_to_string(source.join("broken")).is_err());
+    let targets = ["shared", "nested/deep/shared"].map(|path| repo.worktree_path().join(path));
+    let existing = [("file", "old\n"), ("broken", "keep\n")];
+    for target in &targets {
+        write_tree(target, &existing);
+    }
+
+    // Only a link at another depth needs a rewrite, which drops the separator.
+    for paths in [
+        &["shared"][..],
+        &["shared", "--target", "nested/deep/shared"],
+        &["shared/broken"],
+        &["shared/broken", "--target", "nested/deep/shared/broken"],
+        &["shared/file", "shared/broken"],
+    ] {
+        for command in [
+            &["copy"][..],
+            &["copy", "--force"],
+            &["sync"],
+            &["sync", "--dry-run"],
+        ] {
+            treeboot()
+                .args(command)
+                .args(paths)
+                .current_dir(repo.worktree_path())
+                .assert()
+                .code(1)
+                .stderr(predicate::str::contains("broken"));
+
+            for target in &targets {
+                assert_tree(target, &existing);
+            }
+        }
+    }
+}
+
 fn sync_shared(repo: &GitWorktree) -> assert_cmd::assert::Assert {
     treeboot()
         .args(["sync", "shared", "--compare", "checksum", "--verbose"])
