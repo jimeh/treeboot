@@ -14,7 +14,7 @@ use crate::OutputEvent;
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 #[cfg(windows)]
-use std::os::windows::fs::FileTypeExt;
+use std::os::windows::fs::{FileTypeExt, OpenOptionsExt};
 
 /// Identifies which side of a checksum comparison produced a read error so the
 /// caller can attribute it to the right path.
@@ -653,24 +653,34 @@ fn apply_file_times(
     if let Ok(modified) = metadata.modified() {
         times = times.set_modified(modified);
     }
-    File::open(target_path)
+    open_to_set_times(target_path)
         .and_then(|file| file.set_times(times))
-        .or_else(|source| {
-            if source.kind() == std::io::ErrorKind::PermissionDenied {
-                File::options()
-                    .write(true)
-                    .open(target_path)
-                    .and_then(|file| file.set_times(times))
-            } else {
-                Err(source)
-            }
-        })
         .map_err(|source| Error::FileOperationIo {
             operation: operation.as_str(),
             path: target_path.to_path_buf(),
             source,
-        })?;
-    Ok(())
+        })
+}
+
+#[cfg(windows)]
+fn open_to_set_times(path: &Path) -> io::Result<File> {
+    // Unlike write access, Windows grants this on a read-only file.
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+
+    File::options()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .open(path)
+}
+
+#[cfg(not(windows))]
+fn open_to_set_times(path: &Path) -> io::Result<File> {
+    File::open(path).or_else(|error| {
+        if error.kind() == io::ErrorKind::PermissionDenied {
+            File::options().write(true).open(path)
+        } else {
+            Err(error)
+        }
+    })
 }
 
 #[cfg(unix)]

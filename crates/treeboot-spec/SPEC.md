@@ -1,4 +1,4 @@
-# treeboot Specification v2.12.0
+# treeboot Specification v2.13.0
 
 A portable worktree lifecycle helper that lets every coding agent, editor, and
 orchestration tool run the same repo-local bootstrap and teardown commands.
@@ -1929,7 +1929,9 @@ are listed in `ignore_metadata`. Configure `ignore`, or use `--ignore`, to skip
 selected source and target paths during directory sync. Configure `include`, or
 use `--include`, to narrow directory sync to selected source paths; a non-empty
 `include` list cannot be combined with `delete = true`. Source symlinks are
-preserved by default when they are safe.
+preserved by default when they are safe. An existing target symlink is unchanged
+only when its text is exactly the text that sync would write. For example, sync
+replaces a link to `file/` with a link to `file`.
 
 `treeboot sync` exposes `--target`, `--required`, `--compare`, `--delete`,
 `--no-delete`, `--symlinks`, `--include`, `--ignore`, `--ignore-metadata`,
@@ -2424,11 +2426,12 @@ applied. Modified time is not configurable in this version; regular-file
 modified time remains part of the default sync idempotency contract because
 `compare = "metadata"` compares size and modified time for content drift.
 
-Permission preservation failures are operation failures. Owner and group
-preservation is best-effort when the operating system denies ownership changes,
-because unprivileged users often cannot set arbitrary owners or groups. In that
-case treeboot reports a warning and continues. Other unexpected ownership errors
-are operation failures.
+A target file that is read-only does not prevent treeboot from repairing its
+metadata. Permission preservation failures are operation failures. Owner and
+group preservation is best-effort when the operating system denies ownership
+changes, because unprivileged users often cannot set arbitrary owners or groups.
+In that case treeboot reports a warning and continues. Other unexpected
+ownership errors are operation failures.
 
 This metadata contract is intentionally narrower than archive copying. treeboot
 does not preserve ACLs, extended attributes, resource forks, file flags,

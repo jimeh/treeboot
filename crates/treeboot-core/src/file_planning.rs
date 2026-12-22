@@ -735,7 +735,9 @@ fn plan_sync_symlink_action(plan: SymlinkActionPlan, actions: &mut Vec<FileActio
                     path: plan.target_path.clone(),
                     source,
                 })?;
-            if existing != plan.link_target {
+            // Paths compare equal with and without a trailing separator, which
+            // breaks a link to a file.
+            if existing.as_os_str() != plan.link_target.as_os_str() {
                 actions.push(plan.into_action(true));
             }
             Ok(())
