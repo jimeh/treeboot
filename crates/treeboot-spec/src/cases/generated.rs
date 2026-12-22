@@ -202,6 +202,10 @@ pub(crate) const DEFINITIONS: &[CaseDefinition] = &[
     CaseDefinition::new(CaseMetadata::new("manual.sync-no-delete.preserve-target-only-files", "manual.sync_no_delete_should_preserve_target_only_files", &["#manual-file-operation-commands"]), ported::manual::sync_no_delete_should_preserve_target_only_files),
     CaseDefinition::new(CaseMetadata::new("manual.dry-run.report-without-mutation", "manual.dry_run_should_report_without_mutation", &["#manual-file-operation-commands"]), ported::manual::dry_run_should_report_without_mutation),
     CaseDefinition::new(CaseMetadata::new("manual.force.replace-supported-targets", "manual.force_should_replace_supported_targets", &["#manual-file-operation-commands"]), ported::manual::force_should_replace_supported_targets),
+    #[cfg(unix)]
+    CaseDefinition::new(CaseMetadata::new("manual.force.keep-target-when-source-cannot-be-opened", "manual.force_should_keep_target_when_source_cannot_be_opened", &["#manual-file-operation-commands", "#source-boundary"]), ported::manual::force_should_keep_target_when_source_cannot_be_opened),
+    #[cfg(not(unix))]
+    CaseDefinition::skipped(CaseMetadata::new("manual.force.keep-target-when-source-cannot-be-opened", "manual.force_should_keep_target_when_source_cannot_be_opened", &["#manual-file-operation-commands", "#source-boundary"]), "requires a Unix host"),
     CaseDefinition::new(CaseMetadata::new("manual.root-checkout.skip-manual-file-operations", "manual.root_checkout_should_skip_manual_file_operations", &["#manual-file-operation-commands"]), ported::manual::root_checkout_should_skip_manual_file_operations),
     CaseDefinition::new(CaseMetadata::new("manual.root-checkout.skip-manual-config-parsing", "manual.root_checkout_should_skip_manual_config_parsing", &["#manual-file-operation-commands"]), ported::manual::root_checkout_should_skip_manual_config_parsing),
     CaseDefinition::new(CaseMetadata::new("manual.strict-root-checkout.fail-manual-file-operations", "manual.strict_root_checkout_should_fail_manual_file_operations", &["#manual-file-operation-commands"]), ported::manual::strict_root_checkout_should_fail_manual_file_operations),

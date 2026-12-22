@@ -530,6 +530,8 @@ pub struct PlannedFileOperation {
     target: PathBuf,
     /// Normalized source path.
     source_path: PathBuf,
+    /// Whether the normalized source path is inside the root.
+    source_in_root: bool,
     /// Normalized target path.
     target_path: PathBuf,
     /// Whether a missing source should fail validation.
@@ -575,6 +577,10 @@ impl PlannedFileOperation {
     #[must_use]
     pub fn source_path(&self) -> &Path {
         &self.source_path
+    }
+
+    pub(crate) const fn source_in_root(&self) -> bool {
+        self.source_in_root
     }
 
     /// Returns the normalized target path.
@@ -645,6 +651,7 @@ impl PlannedFileOperation {
             source: parts.source,
             target: parts.target,
             source_path: parts.source_path,
+            source_in_root: false,
             target_path: parts.target_path,
             required: parts.required,
             compare: parts.compare,
@@ -1148,6 +1155,7 @@ fn build_file_operations(
             operation: operation.operation,
             source: operation.source.clone(),
             target: operation.target.clone(),
+            source_in_root: is_within(&source_path, root_path),
             source_path,
             target_path: target_path.clone(),
             required: operation.required,

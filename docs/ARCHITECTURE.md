@@ -578,6 +578,10 @@ group; verbose mode reports the concrete action stream.
 - `strict` converts some default skips into conflicts.
 - Actual filesystem mutations happen through `file_execution.rs` after all
   actions plan, with low-level operations delegated to `file_system.rs`.
+- Planning records whether each operation's source resolves inside the root.
+  Execution holds a regular file recorded that way, or one spelled inside an
+  absolute root, to the root again. It checks and opens the source before it
+  removes a target it replaces, then copies from the open file.
 - Reporter failures become typed output errors.
 
 ```text

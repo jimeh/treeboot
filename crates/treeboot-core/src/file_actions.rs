@@ -17,6 +17,8 @@ pub(crate) enum FileAction {
         source: PathBuf,
         target: PathBuf,
         source_path: PathBuf,
+        /// Whether planning resolved the source inside the root.
+        source_in_root: bool,
         target_path: PathBuf,
         metadata_policy: MetadataPolicy,
         replace: bool,

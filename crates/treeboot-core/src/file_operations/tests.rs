@@ -2341,6 +2341,52 @@ fn apply_file_operations_should_reject_source_that_resolves_outside_root_at_appl
     assert!(!worktree.join(".env").exists());
 }
 
+#[test]
+fn apply_file_operations_should_keep_replaced_target_when_source_is_refused() {
+    for (kind, force) in [
+        (FileOperationKind::Copy, true),
+        (FileOperationKind::Sync, false),
+    ] {
+        let (root, worktree) = temp_workspace("refused-source-replace");
+        let outside = root
+            .parent()
+            .expect("root should have parent")
+            .join("outside-source");
+        fs::create_dir_all(&outside).expect("outside source dir should be created");
+        fs::write(outside.join(".env"), "TOKEN=new\n").expect("outside source should be written");
+        symlink_dir(&outside, root.join("linked"))
+            .expect("source parent symlink should be created");
+        fs::write(worktree.join(".env"), "TOKEN=1\n").expect("target should be written");
+        let plan = run_plan(
+            &root,
+            &worktree,
+            vec![operation(kind, &root, &worktree, "linked/.env", ".env")],
+        );
+
+        let error = apply_file_operations(
+            &plan,
+            FileApplyOptions {
+                force,
+                ..FileApplyOptions::default()
+            },
+            &mut VecReporter::default(),
+        )
+        .expect_err("replacing from outside-root source should fail");
+
+        assert!(
+            error
+                .to_string()
+                .contains("source resolves outside root during apply"),
+            "unexpected error for {kind:?}: {error}"
+        );
+        assert_eq!(
+            fs::read_to_string(worktree.join(".env")).ok().as_deref(),
+            Some("TOKEN=1\n"),
+            "{kind:?} should keep the target"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn apply_file_operations_should_copy_read_only_file() {

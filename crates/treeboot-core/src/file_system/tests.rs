@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
-use crate::test_support::symlink_dir;
+use crate::test_support::{destination, short_paths, symlink_dir};
 use crate::{ActionPlan, FileOperationKind, PlanOrigin, Worktree};
 
 /// A [`Read`] adapter that hands back bytes in a scripted sequence of short
@@ -413,4 +413,90 @@ fn preserved_source_link_should_normalize_absolute_root_local_targets() {
     assert_eq!(link_target, PathBuf::from("dir"));
     assert_eq!(final_target, worktree.join("shared/dir"));
     assert!(target_is_dir);
+}
+
+#[test]
+fn relative_path_should_lead_from_one_path_to_the_other() {
+    fn steps(path: &Path) -> Vec<Component<'_>> {
+        path.components()
+            .filter(|component| *component != Component::CurDir)
+            .collect()
+    }
+
+    let paths = short_paths(4);
+    // Joining a name to `//` makes a network path on Windows.
+    let starts = paths.iter().filter(|path| !path.starts_with("//"));
+    for from in starts.map(Path::new) {
+        for to in paths.iter().map(Path::new) {
+            let (from_steps, to_steps) = (steps(from), steps(to));
+            let comparable = from_steps.first() == to_steps.first()
+                && !from_steps.contains(&Component::ParentDir)
+                && !to_steps.contains(&Component::ParentDir);
+            let relative = relative_path(from, to);
+            assert_eq!(relative.is_some(), comparable, "from {from:?} to {to:?}");
+
+            if let Some(relative) = relative {
+                assert!(relative.is_relative(), "from {from:?} to {to:?}");
+                assert_eq!(
+                    destination(&from.join(&relative)),
+                    destination(to),
+                    "from {from:?} to {to:?}: {relative:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn copy_should_use_the_file_that_was_checked() {
+    let temp = tempfile::TempDir::new().expect("tempdir should be created");
+    let root = temp.path().join("root");
+    let worktree = temp.path().join("worktree");
+    fs::create_dir_all(&root).expect("root should be created");
+    fs::create_dir_all(&worktree).expect("worktree should be created");
+    let source = root.join("source");
+    fs::write(&source, "checked").expect("source should be written");
+
+    let source_file = open_source_file(FileOperationKind::Copy, &source, Some(&root))
+        .expect("source should open");
+    fs::rename(&source, root.join("moved")).expect("source should move");
+    fs::write(&source, "swapped").expect("source should be replaced");
+    let target = worktree.join("target");
+    copy_file_with_metadata_with_policy(
+        FileOperationKind::Copy,
+        source_file,
+        &target,
+        &worktree,
+        MetadataPolicy::default(),
+        None,
+    )
+    .expect("an open source should copy");
+
+    assert_eq!(
+        fs::read_to_string(target).expect("target should be readable"),
+        "checked"
+    );
+}
+
+#[test]
+fn open_source_file_should_refuse_anything_but_a_regular_file() {
+    let temp = tempfile::TempDir::new().expect("tempdir should be created");
+    let directory = temp.path().join("directory");
+    fs::create_dir(&directory).expect("directory should be created");
+    let link = temp.path().join("link");
+    symlink_dir(&directory, &link).expect("link should be created");
+
+    for (path, reason) in [
+        (&directory, "source file type changed before apply"),
+        (&link, "source changed to a symlink before apply"),
+    ] {
+        let error = open_source_file(FileOperationKind::Copy, path, None)
+            .err()
+            .expect("source should be refused");
+        assert!(
+            error.to_string().contains(reason),
+            "unexpected error for {}: {error}",
+            path.display()
+        );
+    }
 }

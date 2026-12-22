@@ -1,4 +1,5 @@
-use std::path::Path;
+use std::ffi::OsStr;
+use std::path::{Component, Path};
 
 pub(crate) fn symlink_file(
     target: impl AsRef<Path>,
@@ -78,4 +79,71 @@ fn names_alias(directory: &Path, first: &str, second: &str) -> bool {
         .expect("probe should be readable");
     std::fs::remove_file(probe).expect("probe should be removed");
     aliased
+}
+
+/// Returns every sequence of up to `max_tokens` tokens, including the empty
+/// one.
+pub(crate) fn sequences(tokens: &[&str], max_tokens: usize) -> Vec<String> {
+    let mut all = vec![String::new()];
+    let mut longest = 0..1;
+    for _ in 0..max_tokens {
+        let end = all.len();
+        for index in longest {
+            for token in tokens {
+                all.push(format!("{}{token}", all[index]));
+            }
+        }
+        longest = end..all.len();
+    }
+
+    all
+}
+
+/// Where a path leads, worked out without looking at the file system.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Destination<'a> {
+    pub(crate) absolute: bool,
+    /// How many levels the path climbs above its start.
+    pub(crate) climbs: usize,
+    /// The names it then descends through.
+    pub(crate) names: Vec<&'a OsStr>,
+}
+
+/// Follows `path` one component at a time. `..` undoes the last descent; with
+/// none left it climbs, except at the root, which is its own parent. Prefixes
+/// are not modelled.
+pub(crate) fn destination(path: &Path) -> Destination<'_> {
+    let absolute = path.has_root();
+    let mut climbs = 0;
+    let mut names = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
+                if names.pop().is_none() && !absolute {
+                    climbs += 1;
+                }
+            }
+            Component::Normal(name) => names.push(name),
+            Component::Prefix(_) | Component::RootDir | Component::CurDir => {}
+        }
+    }
+
+    Destination {
+        absolute,
+        climbs,
+        names,
+    }
+}
+
+/// Returns every path of up to `max_len` characters over `/`, `.`, `a`, and
+/// `b`, except those Windows reads as having a prefix, such as `//a/b`.
+pub(crate) fn short_paths(max_len: usize) -> Vec<String> {
+    let mut paths = sequences(&["/", ".", "a", "b"], max_len);
+    paths.retain(|path| {
+        !matches!(
+            Path::new(path).components().next(),
+            Some(Component::Prefix(_))
+        )
+    });
+    paths
 }

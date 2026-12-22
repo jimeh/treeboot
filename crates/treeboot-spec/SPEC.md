@@ -1,4 +1,4 @@
-# treeboot Specification v2.11.0
+# treeboot Specification v2.12.0
 
 A portable worktree lifecycle helper that lets every coding agent, editor, and
 orchestration tool run the same repo-local bootstrap and teardown commands.
@@ -1765,6 +1765,13 @@ non-directory after validation, that operation fails before mutating the target.
 Every file operation source must resolve inside `TREEBOOT_ROOT_PATH`. Sources
 outside the root path are validation errors by default.
 
+Before copy or sync creates or replaces a regular file, treeboot must re-check
+and open the live source. If the source is no longer a regular file, cannot be
+opened, or resolved inside the root path at validation and no longer does, that
+operation fails before creating or replacing the target file. The copy uses the
+content of the file that was opened, even if another file takes its path
+afterwards.
+
 ### Command boundary
 
 Bootstrap and teardown command `cwd` values are normalized relative to
@@ -1791,6 +1798,8 @@ normal command-start `allow_failure` policy.
 | Command `cwd` resolves outside the worktree before spawn    | Do not spawn it; fail or warn and continue per `allow_failure`. |
 | Command `env` overrides treeboot-owned variables            | Fail before any file operation or command runs.                 |
 | Copy or sync encounters an unsafe source symlink            | Fail before any file operation or command runs.                 |
+| Copy or sync source file leaves the root path before apply  | Fail that operation before mutating the target.                 |
+| Copy or sync source file changes type or cannot be opened   | Fail that operation before mutating the target.                 |
 | Preserved copy or sync source symlink changes before apply  | Fail that operation before mutating the target.                 |
 | Strict mode with any sync operation                         | Fail before any file operation or command runs.                 |
 | `--dry-run`                                                 | Print the validation error, change no files, and exit non-zero. |

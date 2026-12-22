@@ -3,8 +3,8 @@ use std::path::Path;
 use crate::file_actions::{FileAction, PlannedFileOperationActions};
 use crate::file_system::{
     apply_metadata, copy_file_with_metadata_with_policy, create_parent_dir, create_symlink,
-    create_target_dir, ensure_preserved_source_symlink_safe, remove_any, remove_file_checked,
-    with_writable_parent,
+    create_target_dir, ensure_preserved_source_symlink_safe, open_source_file, remove_any,
+    remove_file_checked, with_writable_parent,
 };
 use crate::{ActionPlan, Error, FileOperationKind, OutputEvent, Reporter, Result};
 
@@ -213,10 +213,20 @@ fn apply_action(
             source,
             target,
             source_path,
+            source_in_root,
             target_path,
             metadata_policy,
             replace,
         } => {
+            let root_path = plan.context().root_path.as_path();
+            // A path spelled inside the root is held to it even when planning
+            // resolved it elsewhere, such as through a symlink.
+            let required_root = (*source_in_root
+                || (source_path.is_absolute() && source_path.starts_with(root_path)))
+            .then_some(root_path);
+            // Open the source before removing a replaced target, so a source that
+            // is refused or unreadable leaves the target in place.
+            let source_file = open_source_file(*operation, source_path, required_root)?;
             with_writable_parent(
                 *operation,
                 target_path,
@@ -232,9 +242,8 @@ fn apply_action(
                     }
                     let warning = copy_file_with_metadata_with_policy(
                         *operation,
-                        source_path,
+                        source_file,
                         target_path,
-                        &plan.context().root_path,
                         &plan.context().worktree_path,
                         *metadata_policy,
                         Some(reporter),

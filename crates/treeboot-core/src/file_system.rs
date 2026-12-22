@@ -4,7 +4,7 @@ use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 use crate::file_actions::{MetadataPolicy, MetadataTarget};
-use crate::paths;
+use crate::paths::{self, normalize_lexical};
 use crate::{
     ActionPlan, Error, FileOperationKind, PlannedFileOperation, Reporter, Result, SyncCompare,
 };
@@ -527,11 +527,11 @@ pub(crate) fn copy_file_with_metadata(
     root_path: &Path,
     worktree_path: &Path,
 ) -> Result<()> {
+    let source_file = open_source_file(operation, source_path, Some(root_path))?;
     copy_file_with_metadata_with_policy(
         operation,
-        source_path,
+        source_file,
         target_path,
-        root_path,
         worktree_path,
         MetadataPolicy::default(),
         None,
@@ -539,21 +539,37 @@ pub(crate) fn copy_file_with_metadata(
     .map(|_| ())
 }
 
-pub(crate) fn copy_file_with_metadata_with_policy(
+/// A checked source file that is open for copying.
+pub(crate) struct SourceFile {
+    file: File,
+    metadata: Metadata,
+}
+
+/// Checks a source and opens it. When `required_root` is set, the source must
+/// still resolve inside it.
+pub(crate) fn open_source_file(
     operation: FileOperationKind,
     source_path: &Path,
-    target_path: &Path,
-    root_path: &Path,
-    worktree_path: &Path,
-    metadata_policy: MetadataPolicy,
-    reporter: Option<&mut dyn Reporter>,
-) -> Result<Option<crate::BootstrapWarning>> {
-    let source_metadata = ensure_source_file_safe(operation, source_path, root_path)?;
-    let mut source_file = File::open(source_path).map_err(|source| Error::FileOperationIo {
+    required_root: Option<&Path>,
+) -> Result<SourceFile> {
+    let metadata = ensure_source_file_safe(operation, source_path, required_root)?;
+    let file = File::open(source_path).map_err(|source| Error::FileOperationIo {
         operation: operation.as_str(),
         path: source_path.to_path_buf(),
         source,
     })?;
+    Ok(SourceFile { file, metadata })
+}
+
+/// Writes an open source to a target that does not exist yet.
+pub(crate) fn copy_file_with_metadata_with_policy(
+    operation: FileOperationKind,
+    mut source_file: SourceFile,
+    target_path: &Path,
+    worktree_path: &Path,
+    metadata_policy: MetadataPolicy,
+    reporter: Option<&mut dyn Reporter>,
+) -> Result<Option<crate::BootstrapWarning>> {
     ensure_target_parent_exists(operation, target_path, worktree_path)?;
     let mut target_file = File::options()
         .write(true)
@@ -565,7 +581,7 @@ pub(crate) fn copy_file_with_metadata_with_policy(
             source,
         })?;
 
-    io::copy(&mut source_file, &mut target_file).map_err(|source| Error::FileOperationIo {
+    io::copy(&mut source_file.file, &mut target_file).map_err(|source| Error::FileOperationIo {
         operation: operation.as_str(),
         path: target_path.to_path_buf(),
         source,
@@ -575,7 +591,7 @@ pub(crate) fn copy_file_with_metadata_with_policy(
     apply_metadata_from_source(
         operation,
         target_path,
-        &source_metadata,
+        &source_file.metadata,
         metadata_policy,
         MetadataTarget::File,
         reporter,
@@ -721,7 +737,7 @@ fn apply_ownership(
 fn ensure_source_file_safe(
     operation: FileOperationKind,
     source_path: &Path,
-    root_path: &Path,
+    required_root: Option<&Path>,
 ) -> Result<Metadata> {
     let metadata = metadata(source_path, operation)?;
     if metadata.file_type().is_symlink() {
@@ -739,24 +755,26 @@ fn ensure_source_file_safe(
         );
     }
 
-    let source_should_stay_in_root = source_path.starts_with(root_path);
     let source_path =
         paths::canonicalize(source_path).map_err(|source| Error::FileOperationIo {
             operation: operation.as_str(),
             path: source_path.to_path_buf(),
             source,
         })?;
-    let root_path = paths::canonicalize(root_path).map_err(|source| Error::FileOperationIo {
-        operation: operation.as_str(),
-        path: root_path.to_path_buf(),
-        source,
-    })?;
-    if source_should_stay_in_root && !source_path.starts_with(&root_path) {
-        return conflict(
-            operation,
-            source_path,
-            "source resolves outside root during apply",
-        );
+    if let Some(root_path) = required_root {
+        let root_path =
+            paths::canonicalize(root_path).map_err(|source| Error::FileOperationIo {
+                operation: operation.as_str(),
+                path: root_path.to_path_buf(),
+                source,
+            })?;
+        if !paths::is_within(&source_path, &root_path) {
+            return conflict(
+                operation,
+                source_path,
+                "source resolves outside root during apply",
+            );
+        }
     }
 
     Ok(metadata)
@@ -1071,26 +1089,6 @@ fn comparable_components(path: &Path) -> Option<Vec<PathBuf>> {
     }
 
     Some(components)
-}
-
-fn normalize_lexical(path: &Path) -> PathBuf {
-    let mut normalized = PathBuf::new();
-
-    for component in path.components() {
-        match component {
-            Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
-            Component::RootDir => normalized.push(component.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !normalized.pop() && !normalized.has_root() {
-                    normalized.push(component.as_os_str());
-                }
-            }
-            Component::Normal(part) => normalized.push(part),
-        }
-    }
-
-    normalized
 }
 
 #[cfg(unix)]
