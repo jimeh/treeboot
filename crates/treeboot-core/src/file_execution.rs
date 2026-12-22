@@ -4,7 +4,7 @@ use crate::file_actions::{FileAction, PlannedFileOperationActions};
 use crate::file_system::{
     apply_metadata, copy_file_with_metadata_with_policy, create_parent_dir, create_symlink,
     create_target_dir, ensure_preserved_source_symlink_safe, open_source_file, remove_any,
-    remove_file_checked, with_writable_parent,
+    replace_file, replace_with_symlink, with_writable_parent,
 };
 use crate::{ActionPlan, Error, FileOperationKind, OutputEvent, Reporter, Result};
 
@@ -224,8 +224,8 @@ fn apply_action(
             let required_root = (*source_in_root
                 || (source_path.is_absolute() && source_path.starts_with(root_path)))
             .then_some(root_path);
-            // Open the source before removing a replaced target, so a source that
-            // is refused or unreadable leaves the target in place.
+            // Open the source first, so a source that is refused or unreadable
+            // changes nothing.
             let source_file = open_source_file(*operation, source_path, required_root)?;
             with_writable_parent(
                 *operation,
@@ -233,14 +233,12 @@ fn apply_action(
                 &plan.context().worktree_path,
                 || {
                     create_parent_dir(*operation, target_path, &plan.context().worktree_path)?;
-                    if *replace {
-                        remove_file_checked(
-                            *operation,
-                            target_path,
-                            &plan.context().worktree_path,
-                        )?;
-                    }
-                    let warning = copy_file_with_metadata_with_policy(
+                    let write = if *replace {
+                        replace_file
+                    } else {
+                        copy_file_with_metadata_with_policy
+                    };
+                    let warning = write(
                         *operation,
                         source_file,
                         target_path,
@@ -323,14 +321,12 @@ fn apply_action(
                 &plan.context().worktree_path,
                 || {
                     create_parent_dir(*operation, target_path, &plan.context().worktree_path)?;
-                    if *replace {
-                        remove_file_checked(
-                            *operation,
-                            target_path,
-                            &plan.context().worktree_path,
-                        )?;
-                    }
-                    create_symlink(
+                    let link = if *replace {
+                        replace_with_symlink
+                    } else {
+                        create_symlink
+                    };
+                    link(
                         *operation,
                         link_target,
                         *target_is_dir,

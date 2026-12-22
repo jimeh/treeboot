@@ -1466,6 +1466,100 @@ pub(crate) fn force_should_replace_supported_targets() {
     );
 }
 
+pub(crate) fn replacing_read_only_target_should_touch_only_its_own_entry() {
+    for command in [&["copy", "--force"][..], &["sync"]] {
+        let repo = git_worktree();
+        let target = repo.worktree_path().join("shared");
+        write_tree(repo.root_path(), &[("shared/config", "changed\n")]);
+        write_tree(&target, &[("config", "old\n")]);
+        std::fs::hard_link(target.join("config"), target.join("other"))
+            .expect("hard link should be created");
+        set_read_only(&target.join("config"));
+
+        treeboot()
+            .args(command)
+            .arg("shared")
+            .current_dir(repo.worktree_path())
+            .assert()
+            .success();
+
+        assert_tree(&target, &[("config", "changed\n"), ("other", "old\n")]);
+        let metadata =
+            std::fs::metadata(target.join("config")).expect("target metadata should be readable");
+        assert!(!metadata.permissions().readonly());
+    }
+}
+
+pub(crate) fn replacing_links_and_files_should_not_write_through_links() {
+    let names = [
+        "file-link",
+        "dir-link",
+        "file",
+        "dir-over-link",
+        "dir-over-file",
+    ];
+
+    for command in [&["copy", "--force"][..], &["sync"], &["symlink", "--force"]] {
+        let repo = git_worktree();
+        let target = repo.worktree_path().join("shared");
+        let outside = tempfile::TempDir::new().expect("outside directory should be created");
+        write_tree(outside.path(), &[("dir/file", "outside\n")]);
+        let outside_dir = outside.path().join("dir");
+        for root in [repo.root_path(), repo.worktree_path()] {
+            write_tree(root, &[("dir/file", "inside\n"), ("shared/", "")]);
+        }
+        for name in &names[..3] {
+            write_file(&repo.root_path().join("shared").join(name), "changed\n");
+        }
+        for name in &names[3..] {
+            symlink_dir(
+                std::path::Path::new("..").join("dir"),
+                repo.root_path().join("shared").join(name),
+            );
+        }
+        symlink_file(outside_dir.join("file"), target.join("file-link"));
+        symlink_dir(&outside_dir, target.join("dir-link"));
+        write_file(&target.join("file"), "old\n");
+        symlink_dir(&outside_dir, target.join("dir-over-link"));
+        write_file(&target.join("dir-over-file"), "old\n");
+
+        treeboot()
+            .args(command)
+            .args(names.map(|name| format!("shared/{name}")))
+            .current_dir(repo.worktree_path())
+            .assert()
+            .success();
+
+        if command[0] == "symlink" {
+            let links = names.map(|name| format!("{name}@"));
+            assert_tree(&target, &links.each_ref().map(|link| (link.as_str(), "")));
+        } else {
+            assert_tree(
+                &target,
+                &[
+                    ("file-link", "changed\n"),
+                    ("dir-link", "changed\n"),
+                    ("file", "changed\n"),
+                    ("dir-over-link@", ""),
+                    ("dir-over-file@", ""),
+                ],
+            );
+        }
+        for (path, expected) in [
+            ("file-link", "changed\n"),
+            ("dir-link", "changed\n"),
+            ("file", "changed\n"),
+            ("dir-over-link/file", "inside\n"),
+            ("dir-over-file/file", "inside\n"),
+        ] {
+            let content = std::fs::read_to_string(target.join(path))
+                .unwrap_or_else(|error| panic!("{path} should be readable: {error}"));
+            assert_eq!(content, expected, "{command:?} {path}");
+        }
+        assert_tree(outside.path(), &[("dir/", ""), ("dir/file", "outside\n")]);
+    }
+}
+
 #[cfg(unix)]
 pub(crate) fn force_should_keep_target_when_source_cannot_be_opened() {
     use std::os::unix::fs::PermissionsExt;

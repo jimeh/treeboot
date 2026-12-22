@@ -1,4 +1,4 @@
-# treeboot Specification v2.13.0
+# treeboot Specification v2.14.0
 
 A portable worktree lifecycle helper that lets every coding agent, editor, and
 orchestration tool run the same repo-local bootstrap and teardown commands.
@@ -1760,6 +1760,46 @@ Immediately before a file operation mutates a target, treeboot must re-check the
 live target ancestor chain. If a target ancestor became a symlink or
 non-directory after validation, that operation fails before mutating the target.
 
+### Replacing a target
+
+When `copy`, `sync`, or `symlink` replaces an existing file or symlink, a
+failure before the new entry is in place must leave the old entry as it was,
+with its content, metadata, and link text. This includes a failure partway
+through writing the new content. The guarantee covers one entry. Entries that
+the operation already created, replaced, or deleted stay that way.
+
+A replacement creates a new entry. It never writes through a symlink at the
+target, and other hard links to the old file keep the old content. If the target
+has become a real directory since planning, the operation fails with a conflict
+and keeps the directory. When the source reaches the old entry under
+[another spelling](#paths-with-two-spellings), the new entry can have either
+spelling, depending on the file system, but there is only one entry.
+
+treeboot may use temporary entries in the target's directory for this. Their
+names start with `.treeboot-` and end with `.tmp`, and creating one never
+overwrites or removes an existing entry. A temporary file must never be readable
+more widely than the final target. When an operation fails, treeboot tries to
+remove its temporary entries, except one that holds an old entry it could not
+put back, for example because another program took its place. The error then
+names where the old entry is. If the new entry is in place but a temporary entry
+cannot be removed, the operation fails and names what is left.
+
+Replacing a file needs free space for the new file while the old one still
+exists, and permission to create entries in the target's directory. There is no
+fallback that overwrites the old file in place.
+
+treeboot checks the target before it changes it, but cannot exclude another
+program that changes the target between a check and the step that follows. The
+entry that was put there can then be replaced. On platforms that move the old
+entry aside first, it can also be moved into the temporary directory.
+
+If treeboot is interrupted, for example by a signal or a power loss, a temporary
+entry can stay next to the target. On platforms that cannot replace every kind
+of entry in one step, the old entry can then be inside a temporary directory
+instead of at the target. treeboot gives leftover temporary entries no special
+treatment: a later `sync` with deletion enabled removes them like any other
+target-only path, and otherwise they stay.
+
 ### Source boundary
 
 Every file operation source must resolve inside `TREEBOOT_ROOT_PATH`. Sources
@@ -1768,9 +1808,11 @@ outside the root path are validation errors by default.
 Before copy or sync creates or replaces a regular file, treeboot must re-check
 and open the live source. If the source is no longer a regular file, cannot be
 opened, or resolved inside the root path at validation and no longer does, that
-operation fails before creating or replacing the target file. The copy uses the
-content of the file that was opened, even if another file takes its path
-afterwards.
+operation fails before creating or replacing the target file. treeboot must also
+verify that the file it opened is the one it checked. If another existing file
+took the source's path in between, directly or through a parent directory, the
+operation fails in the same way. The copy uses the content and metadata of the
+file that was opened, even if another file takes its path afterwards.
 
 ### Command boundary
 
@@ -1800,6 +1842,8 @@ normal command-start `allow_failure` policy.
 | Copy or sync encounters an unsafe source symlink            | Fail before any file operation or command runs.                 |
 | Copy or sync source file leaves the root path before apply  | Fail that operation before mutating the target.                 |
 | Copy or sync source file changes type or cannot be opened   | Fail that operation before mutating the target.                 |
+| Copy or sync opens another file than the one it checked     | Fail that operation before mutating the target.                 |
+| Replacing a file or symlink fails before the new one is set | Keep the old file or symlink as it was.                         |
 | Preserved source symlink would give another link at apply   | Fail that operation before mutating the target.                 |
 | Strict mode with any sync operation                         | Fail before any file operation or command runs.                 |
 | `--dry-run`                                                 | Print the validation error, change no files, and exit non-zero. |

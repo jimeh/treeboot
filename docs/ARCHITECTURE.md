@@ -412,6 +412,7 @@ flowchart LR
   FILE_PLANNING["file_planning.rs<br/>file planning"]
   FILE_EXECUTION["file_execution.rs<br/>file action execution"]
   TARGET_NAMES["target_names.rs<br/>target spellings"]
+  FILE_IDENTITY["file_identity.rs<br/>file identity"]
   FILE_SYSTEM["file_system.rs<br/>filesystem helpers"]
   CMDS["commands.rs<br/>processes"]
   OUT["output.rs<br/>events"]
@@ -466,6 +467,8 @@ flowchart LR
   FILE_PLANNING --> TARGET_NAMES
   TARGET_NAMES --> FILTER
   TARGET_NAMES --> FILE_SYSTEM
+  TARGET_NAMES --> FILE_IDENTITY
+  FILE_SYSTEM --> FILE_IDENTITY
   FILE_EXECUTION --> FILE_ACTIONS
   FILE_EXECUTION --> FILE_SYSTEM
   VALID --> EXEC
@@ -496,8 +499,9 @@ validation and file-operation execution._
 | `file_operations.rs` | Operation-level preparation/execution facade, prepared-group ownership, apply options/report types, lifecycle events, and compatibility application sequencing.                                                                                          | Concrete planning decisions, action mutation details, or low-level filesystem helper implementation.         |
 | `file_planning.rs`   | Planning concrete filesystem actions from validated file operations.                                                                                                                                                                                     | Config semantics, CLI argument validation, action summary modeling, output lifecycle, or mutation execution. |
 | `file_execution.rs`  | Executing planned file-action groups and emitting compact/verbose file-operation output events.                                                                                                                                                          | Planning filesystem actions or low-level filesystem helper implementation.                                   |
-| `file_system.rs`     | Low-level filesystem inspection, comparison, metadata, writable-parent, copy, symlink, delete helpers, and permission-denied ownership warnings for file planning and execution.                                                                         | File-operation policy, action grouping, or output lifecycle.                                                 |
+| `file_system.rs`     | Low-level filesystem inspection, comparison, metadata, writable-parent, copy, symlink, delete helpers, replacement of existing entries (`file_system/replacement.rs`), and permission-denied ownership warnings for file planning and execution.         | File-operation policy, action grouping, or output lifecycle.                                                 |
 | `target_names.rs`    | Finding the names existing target entries have when a source name reaches them under another spelling, by file identity, and judging target spellings with the ignore rules.                                                                             | Pattern matching, traversal, include rules, or choosing actions.                                             |
+| `file_identity.rs`   | Identifying a file system entry by path or by open handle, whatever name reaches it.                                                                                                                                                                     | Deciding what a match or mismatch means.                                                                     |
 | `path_filter.rs`     | Compiling and matching copy/sync include and ignore path rules, expanding brace groups, rejecting pattern syntax Git reads differently, attributing compile failures to the failing entry, include viability pruning, and include-oriented source scans. | Config parsing, validation policy, naming the list or operation in errors, or filesystem mutation.           |
 | `runtime.rs`         | Environment/config/CLI runtime policy precedence and conversion to validation options.                                                                                                                                                                   | Config parsing, Git discovery, or side effects.                                                              |
 | `validation.rs`      | Bootstrap and teardown plans, shared command planning, complete-config phase validation, `default_ignore` validation, pattern-list error labels, path and environment boundary checks, and plan warnings.                                                | Parsing or filesystem mutation.                                                                              |
@@ -580,8 +584,21 @@ group; verbose mode reports the concrete action stream.
   actions plan, with low-level operations delegated to `file_system.rs`.
 - Planning records whether each operation's source resolves inside the root.
   Execution holds a regular file recorded that way, or one spelled inside an
-  absolute root, to the root again. It checks and opens the source before it
-  removes a target it replaces, then copies from the open file.
+  absolute root, to the root again. It checks the source, opens it, and compares
+  the identity of the open file with the checked one before it changes anything.
+  Content and metadata then come from the open file, never from the path.
+- `file_system/replacement.rs` replaces existing files and links for `copy`,
+  `sync`, and `symlink`. It completes the new entry under an exclusively created
+  random name in the target's directory, then renames it over the target. A drop
+  guard tries to remove the staged entry unless it was published, before
+  `with_writable_parent` restores the parent's permissions.
+- A Windows rename cannot replace a read-only file or a directory link, or put a
+  directory link over a file. In those cases the target first moves into a new
+  directory with a random name, and moves back if the staged entry cannot take
+  its place. Tests run this path on every platform with an injected rename.
+- Concurrent runs do not share staged entries, because each is created
+  exclusively. When they replace the same target, the last rename wins with a
+  complete entry.
 - Reporter failures become typed output errors.
 
 ```text

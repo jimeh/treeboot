@@ -21,6 +21,7 @@ mod error;
 mod executor;
 mod file_actions;
 mod file_execution;
+mod file_identity;
 mod file_operations;
 mod file_planning;
 mod file_system;

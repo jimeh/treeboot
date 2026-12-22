@@ -205,6 +205,8 @@ pub(crate) const DEFINITIONS: &[CaseDefinition] = &[
     CaseDefinition::new(CaseMetadata::new("manual.sync-no-delete.preserve-target-only-files", "manual.sync_no_delete_should_preserve_target_only_files", &["#manual-file-operation-commands"]), ported::manual::sync_no_delete_should_preserve_target_only_files),
     CaseDefinition::new(CaseMetadata::new("manual.dry-run.report-without-mutation", "manual.dry_run_should_report_without_mutation", &["#manual-file-operation-commands"]), ported::manual::dry_run_should_report_without_mutation),
     CaseDefinition::new(CaseMetadata::new("manual.force.replace-supported-targets", "manual.force_should_replace_supported_targets", &["#manual-file-operation-commands"]), ported::manual::force_should_replace_supported_targets),
+    CaseDefinition::new(CaseMetadata::new("manual.replacing-read-only-target.touch-only-its-own-entry", "manual.replacing_read_only_target_should_touch_only_its_own_entry", &["#manual-file-operation-commands", "#replacing-a-target"]), ported::manual::replacing_read_only_target_should_touch_only_its_own_entry),
+    CaseDefinition::new(CaseMetadata::new("manual.replacing-links-and-files.not-write-through-links", "manual.replacing_links_and_files_should_not_write_through_links", &["#manual-file-operation-commands", "#replacing-a-target"]), ported::manual::replacing_links_and_files_should_not_write_through_links),
     #[cfg(unix)]
     CaseDefinition::new(CaseMetadata::new("manual.force.keep-target-when-source-cannot-be-opened", "manual.force_should_keep_target_when_source_cannot_be_opened", &["#manual-file-operation-commands", "#source-boundary"]), ported::manual::force_should_keep_target_when_source_cannot_be_opened),
     #[cfg(not(unix))]
