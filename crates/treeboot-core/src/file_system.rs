@@ -720,7 +720,9 @@ fn apply_ownership(
     Ok(None)
 }
 
-fn ensure_source_file_safe(
+/// Checks that a source is still a regular file and, when `required_root` is
+/// set, that it still resolves inside it.
+pub(crate) fn ensure_source_file_safe(
     operation: FileOperationKind,
     source_path: &Path,
     required_root: Option<&Path>,
