@@ -1,4 +1,4 @@
-# treeboot Specification v2.10.0
+# treeboot Specification v2.11.0
 
 A portable worktree lifecycle helper that lets every coding agent, editor, and
 orchestration tool run the same repo-local bootstrap and teardown commands.
@@ -1981,10 +1981,11 @@ setting says: `*.log` does not match `APP.LOG`. Matching compares the bytes of
 each path. On Unix, those are the path's raw bytes, even when they are not valid
 UTF-8. On Windows, the path is converted to UTF-8 first: each `\` separator is
 read as `/`, and each unpaired UTF-16 surrogate is replaced with U+FFFD, so a
-name that contains one is matched as if it contained U+FFFD instead. `?` matches
-exactly one byte other than `/`, so a non-ASCII character, which occupies
-several bytes, needs one `?` per byte: `/d??` matches `dé`, but `/b?` does not
-match `bé`.
+name that contains one is matched as if it contained U+FFFD instead. Unicode is
+not normalized: a pattern that contains `é` as one code point does not match a
+name that contains it as `e` and a combining accent. `?` matches exactly one
+byte other than `/`, so a non-ASCII character, which occupies several bytes,
+needs one `?` per byte: `/d??` matches `dé`, but `/b?` does not match `bé`.
 
 A bracket expression such as `[abc]`, `[a-z]`, or `[!0-9]` matches exactly one
 byte. Its members are single characters, ranges written as two characters joined
@@ -2180,7 +2181,57 @@ by evaluating the same operation-relative path under the sync target. Ignored
 target-only files and directories are preserved. Re-included target-only paths
 remain eligible for deletion, including below an ignored target directory,
 whatever the type of the source entry at that directory's path. The ignored
-directory itself stays.
+directory itself stays. A target path that a source path reaches under another
+spelling is judged under both spellings, as described below.
+
+#### Paths with two spellings
+
+On a file system that ignores case or Unicode normalization, or that gives files
+alternative short names, a source path can reach an existing target entry whose
+name is spelled differently. Every path below a directory source therefore has
+two spellings, both relative to the operation:
+
+- The source spelling consists of the names in the source tree. Where a target
+  path has no source entry, its source spelling is its own name below its parent
+  directory's source spelling.
+- The target spelling consists of the names that the existing target entries
+  have in their directories. Where a path has no target entry, its target
+  spelling uses the name that `copy` or `sync` would create, which is the source
+  name. Names are not looked up below a target path that is not a real
+  directory.
+
+The ignore rules judge each spelling on its own, and each spelling inherits only
+from its own parent directory's state. A path is ignored when it is ignored
+under either spelling. Both spellings of a source path use the type of the
+source entry for directory-only patterns, and both spellings of a target path
+that is considered for deletion use the type of the target entry. When the two
+spellings are equal, this is the same as judging the path once. The rule does
+not depend on the operating system or on Git's `core.ignoreCase` setting.
+
+For example, the source has `Vendor/f`, the target has `vendor/f` and
+`vendor/mine`, and the file system ignores case. With `ignore = ["vendor/"]`,
+the source spelling `Vendor/f` is not ignored, but the target spelling
+`vendor/f` is. `copy` and `sync` leave everything in `vendor` alone: they do not
+replace `f`, repair metadata, create source entries that `vendor` lacks, or
+delete `mine`. `ignore = ["Vendor/"]` protects `vendor` in the same way. On a
+case-sensitive file system, `Vendor` and `vendor` are separate entries, so
+`ignore = ["vendor/"]` preserves `vendor` while `Vendor/f` is created.
+
+A `!` pattern has to re-include a path under every spelling that is ignored. In
+the example, `["vendor/", "!/vendor/keep"]` re-includes the source path
+`Vendor/keep`, because only its target spelling is ignored.
+`["vendor/", "!/Vendor/keep"]` does not re-include it.
+
+Output may report a target path in either spelling.
+
+Unsafe source-symlink validation considers only the source spelling, so a target
+entry's name never makes an unsafe source symlink acceptable.
+
+Judging a path that has a target entry, or looking for target-only paths, can
+require the entry's name in the target directory. When treeboot cannot determine
+that name, for example because a differently spelled source name reaches one of
+several hard links in the directory, the operation fails with a conflict before
+any side effects. It also fails when the target directory cannot be listed.
 
 #### Brace groups
 
@@ -2239,11 +2290,12 @@ path below a directory source is in scope only when it matches at least one
 include pattern and is not ignored.
 
 Include and ignore are independent gates evaluated against the same
-source-relative paths. Include selects paths as a plain union: a path is
-included when any include pattern matches it, without last-match-wins ordering.
-Ignore rules then remove paths from that selection. A negated `!` ignore pattern
-only unwinds earlier ignore patterns; it cannot re-include a path that does not
-match the include rules.
+source-relative paths. Include matches the source spelling only, while ignore
+also considers the [target spelling](#paths-with-two-spellings). Include selects
+paths as a plain union: a path is included when any include pattern matches it,
+without last-match-wins ordering. Ignore rules then remove paths from that
+selection. A negated `!` ignore pattern only unwinds earlier ignore patterns; it
+cannot re-include a path that does not match the include rules.
 
 Include patterns use the same gitignore-style syntax as ignore patterns,
 including brace groups and every validation error described under
@@ -2268,9 +2320,10 @@ to ignore rules. A directory that matches no include pattern is still traversed
 when a descendant could match. Directories receive target actions only when the
 directory itself is included or its subtree contains an in-scope path; a path
 that matches include but is ignored is not in scope and does not materialize its
-ancestors. Ancestor directories of in-scope paths that are not ignored are
-created as target parent directories and keep their normal metadata comparison
-and repair behavior, even when every in-scope descendant is unchanged. Ignored
+ancestors, even when only its [target spelling](#paths-with-two-spellings) is
+ignored. Ancestor directories of in-scope paths that are not ignored are created
+as target parent directories and keep their normal metadata comparison and
+repair behavior, even when every in-scope descendant is unchanged. Ignored
 ancestors traversed only to reach in-scope descendants follow
 [Path ignore rules](#path-ignore-rules) and are not reported or repaired unless
 re-included. Directories with no in-scope descendants that are not themselves
@@ -2384,13 +2437,14 @@ files and directories. Deletion cannot be combined with a non-empty `include`
 list; see [Path include rules](#path-include-rules).
 
 A target path is target-only when the source tree has no entry at the same
-relative path. Symlinks inside either tree are not followed to decide this. A
-source file or symlink has no source entries below it, and nothing below a
-target file or symlink is a target path, so sync neither deletes nor reports
-anything there. A source entry that is ignored still counts as an entry: a
-target directory at the path of an ignored source file or symlink is not
-target-only and stays, while target-only paths below it that are not ignored
-remain eligible for deletion.
+relative path. An entry that a source path reaches under
+[another spelling](#paths-with-two-spellings) is not target-only. Symlinks
+inside either tree are not followed to decide this. A source file or symlink has
+no source entries below it, and nothing below a target file or symlink is a
+target path, so sync neither deletes nor reports anything there. A source entry
+that is ignored still counts as an entry: a target directory at the path of an
+ignored source file or symlink is not target-only and stays, while target-only
+paths below it that are not ignored remain eligible for deletion.
 
 With deletion enabled, a target-only directory that is not ignored is deleted as
 a whole, as one deletion, unless a path below it is ignored. In that case, and

@@ -485,6 +485,18 @@ pub(crate) fn write_tree(root: &Path, entries: &[(&str, &str)]) {
     }
 }
 
+/// Returns whether the file system that holds `directory` treats `first` and
+/// `second` as names of one entry, as case-insensitive ones do for `a` and `A`.
+pub(crate) fn names_alias(directory: &Path, first: &str, second: &str) -> bool {
+    let probe = TempDir::new_in(directory).expect("probe directory should be created");
+    write_file(&probe.path().join(first), "");
+    probe
+        .path()
+        .join(second)
+        .try_exists()
+        .expect("probe should be readable")
+}
+
 /// Asserts that `root` holds exactly `expected`, in the form [`write_tree`]
 /// takes, with every directory listed. A symlink is listed as `name@` with an
 /// empty content and is not followed.

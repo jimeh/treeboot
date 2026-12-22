@@ -4,7 +4,7 @@ use predicates::prelude::*;
 
 use crate::cases::support::{
     GitWorktree, assert_diagnostic_names, assert_tree, canonical_path, display_path, git_repo,
-    git_worktree, symlink_file, treeboot, write_file, write_tree,
+    git_worktree, names_alias, symlink_file, treeboot, write_file, write_tree,
 };
 
 #[cfg(unix)]
@@ -615,8 +615,11 @@ fn assert_sync_delete(
     );
     for path in deleted {
         let path = format!(" {}", display_path(path));
+        // Where names differ only in case, output may use either spelling.
         assert!(
-            reported.iter().any(|line| line.ends_with(&path)),
+            reported
+                .iter()
+                .any(|line| line.to_lowercase().ends_with(&path.to_lowercase())),
             "dry run should report deleting{path}: {reported:?}"
         );
     }
@@ -672,6 +675,289 @@ pub(crate) fn sync_delete_should_preserve_ignored_directory_contents_with_unrela
         &before,
         &after,
     );
+}
+
+/// Returns `kept` plus, where the file system keeps the source spelling apart
+/// from the worktree's, the `separate` entries that the operation then creates.
+fn tree_with_separate_names<'a>(
+    kept: &[(&'a str, &'a str)],
+    aliased: bool,
+    separate: &[(&'a str, &'a str)],
+) -> Vec<(&'a str, &'a str)> {
+    let mut tree = kept.to_vec();
+    if !aliased {
+        tree.extend_from_slice(separate);
+    }
+    tree
+}
+
+/// Runs `args` on a tree whose ignored names differ in case between the source
+/// and the worktree, and asserts that the worktree's ignored entries survive.
+#[track_caller]
+fn assert_ignored_target_aliases_kept(args: &[&str]) {
+    let repo = git_worktree();
+    let aliased = names_alias(repo.worktree_path(), "vendor", "Vendor");
+    write_tree(
+        &repo.root_path().join("shared"),
+        &[
+            ("config", "root version\n"),
+            ("Local.env", "root version\n"),
+            ("Vendor/f", "root version\n"),
+            ("Vendor/new", "root version\n"),
+        ],
+    );
+    let target = repo.worktree_path().join("shared");
+    let ignored = [
+        ("local.env", "local\n"),
+        ("vendor/", ""),
+        ("vendor/f", "local\n"),
+        ("vendor/mine", "local\n"),
+    ];
+    write_tree(&target, &ignored);
+    write_tree(&target, &[("config", "local\n")]);
+
+    treeboot()
+        .args(args)
+        .args(["--ignore", "vendor/", "--ignore", "local.env"])
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success();
+
+    let mut expected = tree_with_separate_names(
+        &ignored,
+        aliased,
+        &[
+            ("Local.env", "root version\n"),
+            ("Vendor/", ""),
+            ("Vendor/f", "root version\n"),
+            ("Vendor/new", "root version\n"),
+        ],
+    );
+    expected.push(("config", "root version\n"));
+    assert_tree(&target, &expected);
+}
+
+pub(crate) fn copy_force_should_keep_ignored_target_reached_by_another_spelling() {
+    assert_ignored_target_aliases_kept(&["copy", "shared", "--force"]);
+}
+
+pub(crate) fn sync_should_keep_ignored_target_reached_by_another_spelling() {
+    assert_ignored_target_aliases_kept(&["sync", "shared"]);
+}
+
+pub(crate) fn sync_delete_should_keep_ignored_target_reached_by_another_spelling() {
+    let repo = git_worktree();
+    let aliased = names_alias(repo.worktree_path(), "vendor", "Vendor");
+    write_tree(
+        &repo.root_path().join("shared"),
+        &[("config", "root\n"), ("Vendor/f", "root version\n")],
+    );
+    let target = repo.worktree_path().join("shared");
+    let ignored = [
+        ("vendor/", ""),
+        ("vendor/f", "local\n"),
+        ("vendor/mine", "local\n"),
+    ];
+    let mut before = ignored.to_vec();
+    before.push(("stale", "remove\n"));
+    let mut after = tree_with_separate_names(
+        &ignored,
+        aliased,
+        &[("Vendor/", ""), ("Vendor/f", "root version\n")],
+    );
+    after.push(("config", "root\n"));
+
+    let mut ignore_lists = vec![vec!["vendor/"], vec!["vendor/**"], vec!["vendor/", "!keep"]];
+    // The source spelling says nothing about a separate `vendor`.
+    if aliased {
+        ignore_lists.push(vec!["Vendor/"]);
+    }
+    for ignore in ignore_lists {
+        write_tree(&target, &before);
+        assert_sync_delete(&repo, &ignore, &["shared/stale"], &before, &after);
+        std::fs::remove_dir_all(&target).expect("target should be removed");
+    }
+}
+
+pub(crate) fn sync_delete_should_keep_anchored_ignored_path_below_another_spelling() {
+    let repo = git_worktree();
+    let aliased = names_alias(repo.worktree_path(), "vendor", "Vendor");
+    write_tree(
+        &repo.root_path().join("shared"),
+        &[("Vendor/f", "root version\n")],
+    );
+    let target = repo.worktree_path().join("shared");
+    let before = [
+        ("vendor/", ""),
+        ("vendor/cache/", ""),
+        ("vendor/cache/mine", "local\n"),
+        ("vendor/f", "local\n"),
+        ("vendor/stale", "remove\n"),
+    ];
+    let cache = [
+        ("vendor/", ""),
+        ("vendor/cache/", ""),
+        ("vendor/cache/mine", "local\n"),
+    ];
+
+    if !aliased {
+        write_tree(&target, &before);
+        assert_sync_delete(
+            &repo,
+            &["/vendor/cache"],
+            &["shared/vendor/f", "shared/vendor/stale"],
+            &before,
+            &tree_with_separate_names(
+                &cache,
+                aliased,
+                &[("Vendor/", ""), ("Vendor/f", "root version\n")],
+            ),
+        );
+        return;
+    }
+
+    let mut after = cache.to_vec();
+    after.push(("vendor/f", "root version\n"));
+    for pattern in ["/vendor/cache", "/Vendor/cache"] {
+        write_tree(&target, &before);
+        assert_sync_delete(&repo, &[pattern], &["shared/Vendor/stale"], &before, &after);
+        std::fs::remove_dir_all(&target).expect("target should be removed");
+    }
+}
+
+pub(crate) fn sync_delete_should_reinclude_below_ignored_target_with_another_spelling() {
+    let repo = git_worktree();
+    let aliased = names_alias(repo.worktree_path(), "vendor", "Vendor");
+    write_tree(
+        &repo.root_path().join("shared"),
+        &[
+            ("Vendor/drop", "root version\n"),
+            ("Vendor/keep", "root version\n"),
+        ],
+    );
+    let separate = [
+        ("Vendor/", ""),
+        ("Vendor/drop", "root version\n"),
+        ("Vendor/keep", "root version\n"),
+    ];
+    let target = repo.worktree_path().join("shared");
+    let before = [
+        ("vendor/", ""),
+        ("vendor/drop", "local\n"),
+        ("vendor/keep", "local\n"),
+        ("vendor/stale", "remove\n"),
+    ];
+
+    // Only the worktree's spelling is ignored, so only a `!` pattern for that
+    // spelling re-includes a path.
+    write_tree(&target, &before);
+    assert_sync_delete(
+        &repo,
+        &["vendor/", "!/Vendor/keep"],
+        &[],
+        &before,
+        &tree_with_separate_names(&before, aliased, &separate),
+    );
+    std::fs::remove_dir_all(&target).expect("target should be removed");
+
+    write_tree(&target, &before);
+    let mut deleted = vec!["shared/vendor/stale"];
+    let mut kept = vec![("vendor/", ""), ("vendor/drop", "local\n")];
+    if aliased {
+        kept.push(("vendor/keep", "root version\n"));
+    } else {
+        deleted.push("shared/vendor/keep");
+    }
+    assert_sync_delete(
+        &repo,
+        &["vendor/", "!/vendor/keep", "!/vendor/stale"],
+        &deleted,
+        &before,
+        &tree_with_separate_names(&kept, aliased, &separate),
+    );
+}
+
+pub(crate) fn ambiguous_target_spelling_should_fail_before_side_effects() {
+    let repo = git_worktree();
+    let aliased = names_alias(repo.worktree_path(), "vendor", "Vendor");
+    write_tree(
+        &repo.root_path().join("shared"),
+        &[("Local.env", "root version\n"), ("config", "root\n")],
+    );
+    let target = repo.worktree_path().join("shared");
+    let before = [("local.env", "local\n"), ("other.env", "local\n")];
+    write_tree(&target, &before[..1]);
+    std::fs::hard_link(target.join("local.env"), target.join("other.env"))
+        .expect("hard link should be created");
+
+    let assert = treeboot()
+        .args(["sync", "shared", "--ignore", "local.env"])
+        .current_dir(repo.worktree_path())
+        .assert();
+
+    if aliased {
+        assert.failure();
+        assert_tree(&target, &before);
+    } else {
+        assert.success();
+    }
+}
+
+pub(crate) fn include_should_not_create_parents_of_path_ignored_under_target_spelling() {
+    let repo = git_worktree();
+    let aliased = names_alias(repo.worktree_path(), "vendor", "Vendor");
+    write_tree(
+        &repo.root_path().join("shared"),
+        &[("Vendor/docs/guide.md", "root\n"), ("readme.md", "root\n")],
+    );
+    let target = repo.worktree_path().join("shared");
+    let kept = [("vendor/", ""), ("vendor/mine", "local\n")];
+    write_tree(&target, &kept);
+
+    treeboot()
+        .args(["sync", "shared", "--include", "**/*.md"])
+        .args(["--ignore", "/vendor/docs/*"])
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success();
+
+    let mut expected = tree_with_separate_names(
+        &kept,
+        aliased,
+        &[
+            ("Vendor/", ""),
+            ("Vendor/docs/", ""),
+            ("Vendor/docs/guide.md", "root\n"),
+        ],
+    );
+    expected.push(("readme.md", "root\n"));
+    assert_tree(&target, &expected);
+}
+
+pub(crate) fn sync_delete_should_keep_ignored_target_with_another_unicode_form() {
+    let repo = git_worktree();
+    // The same name with a precomposed `é` and with `e` plus an accent.
+    let aliased = names_alias(repo.worktree_path(), "cafe\u{301}", "caf\u{e9}");
+    write_tree(
+        &repo.root_path().join("shared"),
+        &[("config", "root\n"), ("caf\u{e9}/f", "root version\n")],
+    );
+    let ignored = [
+        ("cafe\u{301}/", ""),
+        ("cafe\u{301}/f", "local\n"),
+        ("cafe\u{301}/mine", "local\n"),
+    ];
+    let mut before = ignored.to_vec();
+    before.push(("stale", "remove\n"));
+    write_tree(&repo.worktree_path().join("shared"), &before);
+    let mut after = tree_with_separate_names(
+        &ignored,
+        aliased,
+        &[("caf\u{e9}/", ""), ("caf\u{e9}/f", "root version\n")],
+    );
+    after.push(("config", "root\n"));
+
+    assert_sync_delete(&repo, &["cafe\u{301}/"], &["shared/stale"], &before, &after);
 }
 
 pub(crate) fn sync_delete_should_delete_reincluded_path_below_ignored_directory_once() {

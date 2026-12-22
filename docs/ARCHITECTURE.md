@@ -411,6 +411,7 @@ flowchart LR
   FILE_OPS["file_operations.rs<br/>file operation facade"]
   FILE_PLANNING["file_planning.rs<br/>file planning"]
   FILE_EXECUTION["file_execution.rs<br/>file action execution"]
+  TARGET_NAMES["target_names.rs<br/>target spellings"]
   FILE_SYSTEM["file_system.rs<br/>filesystem helpers"]
   CMDS["commands.rs<br/>processes"]
   OUT["output.rs<br/>events"]
@@ -462,6 +463,9 @@ flowchart LR
   FILE_PLANNING --> FILE_ACTIONS
   FILE_PLANNING --> FILE_SYSTEM
   FILE_PLANNING --> FILTER
+  FILE_PLANNING --> TARGET_NAMES
+  TARGET_NAMES --> FILTER
+  TARGET_NAMES --> FILE_SYSTEM
   FILE_EXECUTION --> FILE_ACTIONS
   FILE_EXECUTION --> FILE_SYSTEM
   VALID --> EXEC
@@ -493,6 +497,7 @@ validation and file-operation execution._
 | `file_planning.rs`   | Planning concrete filesystem actions from validated file operations.                                                                                                                                                                                     | Config semantics, CLI argument validation, action summary modeling, output lifecycle, or mutation execution. |
 | `file_execution.rs`  | Executing planned file-action groups and emitting compact/verbose file-operation output events.                                                                                                                                                          | Planning filesystem actions or low-level filesystem helper implementation.                                   |
 | `file_system.rs`     | Low-level filesystem inspection, comparison, metadata, writable-parent, copy, symlink, delete helpers, and permission-denied ownership warnings for file planning and execution.                                                                         | File-operation policy, action grouping, or output lifecycle.                                                 |
+| `target_names.rs`    | Finding the names existing target entries have when a source name reaches them under another spelling, by file identity, and judging target spellings with the ignore rules.                                                                             | Pattern matching, traversal, include rules, or choosing actions.                                             |
 | `path_filter.rs`     | Compiling and matching copy/sync include and ignore path rules, expanding brace groups, rejecting pattern syntax Git reads differently, attributing compile failures to the failing entry, include viability pruning, and include-oriented source scans. | Config parsing, validation policy, naming the list or operation in errors, or filesystem mutation.           |
 | `runtime.rs`         | Environment/config/CLI runtime policy precedence and conversion to validation options.                                                                                                                                                                   | Config parsing, Git discovery, or side effects.                                                              |
 | `validation.rs`      | Bootstrap and teardown plans, shared command planning, complete-config phase validation, `default_ignore` validation, pattern-list error labels, path and environment boundary checks, and plan warnings.                                                | Parsing or filesystem mutation.                                                                              |
@@ -529,6 +534,20 @@ group; verbose mode reports the concrete action stream.
   `PathIgnoreRules::is_ignored` falls back to the parent's state when no pattern
   matches a path itself. The symlink validation walk in `validation.rs` and the
   include scan in `path_filter.rs` do the same.
+- Judges each path below a directory source under two spellings: the source's
+  names and, through `TargetNames` in `target_names.rs`, the names the existing
+  target entries have. The path is ignored when either spelling is. Each
+  spelling inherits from its own parent, so the combined verdict is never passed
+  down. With equal spellings both verdicts are the same.
+- `TargetNames` caches one listing per target directory and reads it only when a
+  source name reaches an entry there. It compares file identities only for a
+  name that is not listed, and fails with a conflict when no single listed name
+  matches. It looks nothing up below a target that is not a real directory.
+- Asks for the target spelling last, for entries that pass the source spelling
+  and the include gate. The include scan does the same before a match counts, so
+  a protected match creates or repairs no parent. Without a `!` rule, it also
+  asks before it enters a directory that is not itself included. The scan for
+  the zero-match include warning uses the source spelling only.
 - Traverses ignored source directories only when a `!` rule could re-include
   something below them, and creates or repairs nothing for the directories
   themselves. Before planning the first in-scope child of an ignored directory,
@@ -542,6 +561,10 @@ group; verbose mode reports the concrete action stream.
   That target walk descends into ignored directories when a `!` rule exists, and
   into directories without a source directory at the same path. It leaves
   directories that are not ignored and exist on both sides to the source walk.
+- Pairs each source name with the target entry it reaches before looking for
+  target-only paths, with or without ignore rules. The target walk therefore
+  judges the same two spellings as the source walk, which keeps the single
+  owner, and never deletes an entry that a source name reaches.
 - Keeps delete planning include-unaware because validation rejects `include`
   with `delete = true`.
 - Delegates grouped action summaries and cross-action warning aggregation to

@@ -900,14 +900,28 @@ fn utf8_components(relative: &Path) -> Option<Vec<&str>> {
 /// conservatively treated as containing matches so planning surfaces them
 /// with proper operation context.
 ///
-/// `dir_path` itself must not be ignored.
+/// `ignore` judges the source spelling of each path. `target_ignored` is asked
+/// about a source-relative path, and whether it is a directory, when the source
+/// spelling does not settle whether the path is in scope or has to be entered.
+/// It returns whether the target spelling is ignored.
+///
+/// `dir_path` itself must not be ignored under its source spelling.
 pub(crate) fn subtree_contains_included(
     source_root: &Path,
     dir_path: &Path,
     include: &PathIncludeRules,
     ignore: Option<&PathIgnoreRules>,
+    target_ignored: &mut dyn FnMut(&Path, bool) -> bool,
 ) -> bool {
-    subtree_contains_in_scope(source_root, dir_path, include, ignore, false, false)
+    subtree_contains_in_scope(
+        source_root,
+        dir_path,
+        include,
+        ignore,
+        target_ignored,
+        false,
+        false,
+    )
 }
 
 fn subtree_contains_in_scope(
@@ -915,6 +929,7 @@ fn subtree_contains_in_scope(
     dir_path: &Path,
     include: &PathIncludeRules,
     ignore: Option<&PathIgnoreRules>,
+    target_ignored: &mut dyn FnMut(&Path, bool) -> bool,
     ancestor_included: bool,
     dir_ignored: bool,
 ) -> bool {
@@ -935,9 +950,10 @@ fn subtree_contains_in_scope(
         };
         let is_dir = file_type.is_dir();
         let included = ancestor_included || include.is_included(relative, is_dir);
-        let ignored = ignore.is_some_and(|rules| rules.is_ignored(relative, is_dir, dir_ignored));
+        let source_ignored =
+            ignore.is_some_and(|rules| rules.is_ignored(relative, is_dir, dir_ignored));
 
-        if included && !ignored {
+        if included && !source_ignored && !target_ignored(relative, is_dir) {
             return true;
         }
 
@@ -945,12 +961,26 @@ fn subtree_contains_in_scope(
             continue;
         }
 
-        let unreachable_ignored_dir = ignored && !ignore.is_some_and(PathIgnoreRules::has_negation);
-        if unreachable_ignored_dir || (!included && !include.dir_may_contain_matches(relative)) {
+        if !included && !include.dir_may_contain_matches(relative) {
+            continue;
+        }
+        // Planning never enters an ignored directory without a negation. An
+        // included directory only gets here when it is ignored.
+        if !ignore.is_some_and(PathIgnoreRules::has_negation)
+            && (source_ignored || included || target_ignored(relative, true))
+        {
             continue;
         }
 
-        if subtree_contains_in_scope(source_root, &path, include, ignore, included, ignored) {
+        if subtree_contains_in_scope(
+            source_root,
+            &path,
+            include,
+            ignore,
+            target_ignored,
+            included,
+            source_ignored,
+        ) {
             return true;
         }
     }
@@ -969,7 +999,7 @@ pub(crate) fn include_matches_any_source_path(
     source_root: &Path,
     include: &PathIncludeRules,
 ) -> bool {
-    subtree_contains_included(source_root, source_root, include, None)
+    subtree_contains_included(source_root, source_root, include, None, &mut |_, _| false)
 }
 
 #[cfg(all(test, target_os = "linux"))]

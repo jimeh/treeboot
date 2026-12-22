@@ -35,6 +35,7 @@ mod plan;
 mod run;
 mod runtime;
 mod status;
+mod target_names;
 mod teardown;
 #[cfg(test)]
 mod test_support;
