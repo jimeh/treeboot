@@ -531,7 +531,7 @@ pub(crate) fn copy_file_with_metadata(
         operation,
         source_path,
         target_path,
-        root_path,
+        Some(root_path),
         worktree_path,
         MetadataPolicy::default(),
         None,
@@ -539,16 +539,18 @@ pub(crate) fn copy_file_with_metadata(
     .map(|_| ())
 }
 
+/// Copies one file. When `required_root` is set, the source must still resolve
+/// inside it.
 pub(crate) fn copy_file_with_metadata_with_policy(
     operation: FileOperationKind,
     source_path: &Path,
     target_path: &Path,
-    root_path: &Path,
+    required_root: Option<&Path>,
     worktree_path: &Path,
     metadata_policy: MetadataPolicy,
     reporter: Option<&mut dyn Reporter>,
 ) -> Result<Option<crate::BootstrapWarning>> {
-    let source_metadata = ensure_source_file_safe(operation, source_path, root_path)?;
+    let source_metadata = ensure_source_file_safe(operation, source_path, required_root)?;
     let mut source_file = File::open(source_path).map_err(|source| Error::FileOperationIo {
         operation: operation.as_str(),
         path: source_path.to_path_buf(),
@@ -721,7 +723,7 @@ fn apply_ownership(
 fn ensure_source_file_safe(
     operation: FileOperationKind,
     source_path: &Path,
-    root_path: &Path,
+    required_root: Option<&Path>,
 ) -> Result<Metadata> {
     let metadata = metadata(source_path, operation)?;
     if metadata.file_type().is_symlink() {
@@ -739,28 +741,26 @@ fn ensure_source_file_safe(
         );
     }
 
-    // A relative source is already normalized, so a `..` left after the root
-    // climbs above it: `../../file` is outside the root `..`.
-    let source_should_stay_in_root = source_path
-        .strip_prefix(root_path)
-        .is_ok_and(|rest| source_path.is_absolute() || !rest.starts_with(".."));
     let source_path =
         paths::canonicalize(source_path).map_err(|source| Error::FileOperationIo {
             operation: operation.as_str(),
             path: source_path.to_path_buf(),
             source,
         })?;
-    let root_path = paths::canonicalize(root_path).map_err(|source| Error::FileOperationIo {
-        operation: operation.as_str(),
-        path: root_path.to_path_buf(),
-        source,
-    })?;
-    if source_should_stay_in_root && !source_path.starts_with(&root_path) {
-        return conflict(
-            operation,
-            source_path,
-            "source resolves outside root during apply",
-        );
+    if let Some(root_path) = required_root {
+        let root_path =
+            paths::canonicalize(root_path).map_err(|source| Error::FileOperationIo {
+                operation: operation.as_str(),
+                path: root_path.to_path_buf(),
+                source,
+            })?;
+        if !paths::is_within(&source_path, &root_path) {
+            return conflict(
+                operation,
+                source_path,
+                "source resolves outside root during apply",
+            );
+        }
     }
 
     Ok(metadata)

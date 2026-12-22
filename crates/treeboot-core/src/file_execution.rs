@@ -213,10 +213,17 @@ fn apply_action(
             source,
             target,
             source_path,
+            source_in_root,
             target_path,
             metadata_policy,
             replace,
         } => {
+            let root_path = plan.context().root_path.as_path();
+            // A path spelled inside the root is held to it even when planning
+            // resolved it elsewhere, such as through a symlink.
+            let required_root = (*source_in_root
+                || (source_path.is_absolute() && source_path.starts_with(root_path)))
+            .then_some(root_path);
             with_writable_parent(
                 *operation,
                 target_path,
@@ -234,7 +241,7 @@ fn apply_action(
                         *operation,
                         source_path,
                         target_path,
-                        &plan.context().root_path,
+                        required_root,
                         &plan.context().worktree_path,
                         *metadata_policy,
                         Some(reporter),

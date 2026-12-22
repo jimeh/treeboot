@@ -116,17 +116,37 @@ fn file_operations_should_read_from_a_root_above_the_working_directory() {
             PathBuf::from("../../.env")
         );
 
-        // A source directory swapped for a link out of the root after planning.
-        let swapped = FileOperation::copy(&two_up, "shared/file", "swapped", span)
-            .expect("copy operation should normalize");
-        let swapped = plan(&two_up, swapped, ActionPlanOptions::default());
-        fs::rename(base.join("root/shared"), base.join("moved")).expect("source should move");
-        symlink(base.join("moved"), base.join("root/shared")).expect("link should be created");
-        let error = execute(&swapped).expect_err("a source outside the root should be refused");
-        assert!(
-            error.to_string().contains("resolves outside root"),
-            "unexpected error: {error}"
-        );
+        // Every spelling of a source that planning found inside the root is
+        // refused once its directory becomes a link out of the root.
+        fs::create_dir_all(base.join("a/shared")).expect("source should be created");
+        fs::write(base.join("a/shared/file"), "right").expect("source should be written");
+        symlink("a", base.join("alias")).expect("alias should be created");
+        let cwd_two_up = base.file_name().expect("tempdir should have a name");
+        let around = format!("../../{}/a/shared/file", cwd_two_up.display());
+        let plans = [
+            ("..", "shared/file"),
+            ("..", "../a/shared/file"),
+            ("..", "../alias/shared/file"),
+            ("../../a", "shared/file"),
+            ("../../a", around.as_str()),
+            ("./..", "shared/file"),
+        ]
+        .map(|(root, source)| {
+            let context = context(root, PathBuf::from("worktree"));
+            let operation = FileOperation::copy(&context, source, "swapped", span)
+                .expect("copy operation should normalize");
+            let plan = plan(&context, operation, ActionPlanOptions::default());
+            (root, source, plan)
+        });
+        fs::rename(base.join("a/shared"), base.join("moved")).expect("source should move");
+        symlink("../moved", base.join("a/shared")).expect("link should be created");
+        for (root, source, plan) in &plans {
+            let error = execute(plan).expect_err("a source outside the root should be refused");
+            assert!(
+                error.to_string().contains("resolves outside root"),
+                "unexpected error for {source} in {root}: {error}"
+            );
+        }
     }
 
     // Windows cannot remove the temporary directory while it is in use.
