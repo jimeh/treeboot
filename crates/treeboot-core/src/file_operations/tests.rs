@@ -2868,6 +2868,10 @@ fn apply_file_operations_should_reject_sync_source_symlink_change_before_replaci
 #[test]
 fn apply_file_operations_should_reject_sync_source_symlink_text_change_before_replacing_target() {
     let (root, worktree) = temp_workspace("preserved-sync-symlink-text-change");
+    // Through an aliased temp directory, as on macOS, the link is rewritten to the
+    // same text for both spellings.
+    let root = fs::canonicalize(root).expect("root should resolve");
+    let worktree = fs::canonicalize(worktree).expect("worktree should resolve");
     let source_dir = root.join("shared");
     let target_dir = worktree.join("shared");
     fs::create_dir_all(source_dir.join("dir")).expect("source dir should be created");
