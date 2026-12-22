@@ -2389,48 +2389,6 @@ fn apply_file_operations_should_keep_replaced_target_when_source_is_refused() {
 
 #[cfg(unix)]
 #[test]
-fn apply_file_operations_should_keep_replaced_target_when_source_is_unreadable() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let (root, worktree) = temp_workspace("unreadable-source-replace");
-    let source = root.join(".env");
-    fs::write(&source, "TOKEN=new\n").expect("source should be written");
-    fs::set_permissions(&source, fs::Permissions::from_mode(0o000))
-        .expect("source should become unreadable");
-    if fs::File::open(&source).is_ok() {
-        return; // Root can read it anyway.
-    }
-    fs::write(worktree.join(".env"), "TOKEN=1\n").expect("target should be written");
-    let plan = run_plan(
-        &root,
-        &worktree,
-        vec![operation(
-            FileOperationKind::Copy,
-            &root,
-            &worktree,
-            ".env",
-            ".env",
-        )],
-    );
-
-    apply_file_operations(
-        &plan,
-        FileApplyOptions {
-            force: true,
-            ..FileApplyOptions::default()
-        },
-        &mut VecReporter::default(),
-    )
-    .expect_err("replacing from an unreadable source should fail");
-
-    assert_eq!(
-        fs::read_to_string(worktree.join(".env")).ok().as_deref(),
-        Some("TOKEN=1\n")
-    );
-}
-
-#[cfg(unix)]
-#[test]
 fn apply_file_operations_should_copy_read_only_file() {
     use std::os::unix::fs::PermissionsExt;
 

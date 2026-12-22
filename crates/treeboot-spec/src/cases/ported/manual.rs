@@ -8,7 +8,9 @@ use crate::cases::support::{
 };
 
 #[cfg(unix)]
-use crate::cases::support::{assert_single_warning_line, symlink_dir, write_executable_script};
+use crate::cases::support::{
+    assert_single_warning_line, skip, symlink_dir, write_executable_script,
+};
 
 pub(crate) fn manual_commands_should_require_sources() {
     for command in ["copy", "symlink", "sync"] {
@@ -1347,6 +1349,35 @@ pub(crate) fn force_should_replace_supported_targets() {
         std::fs::read_to_string(repo.worktree_path().join(".env"))
             .expect("target should be readable"),
         "new\n"
+    );
+}
+
+#[cfg(unix)]
+pub(crate) fn force_should_keep_target_when_source_cannot_be_opened() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = git_worktree();
+    let source = repo.root_path().join(".env");
+    write_file(&source, "new\n");
+    write_file(&repo.worktree_path().join(".env"), "old\n");
+    std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o000))
+        .expect("source mode should be set");
+    if std::fs::File::open(&source).is_ok() {
+        skip("requires a user that file permissions apply to");
+    }
+
+    treeboot()
+        .args(["copy", ".env", "--force"])
+        .current_dir(repo.worktree_path())
+        .assert()
+        .code(1)
+        .stderr(predicate::str::is_empty().not());
+
+    assert_eq!(
+        std::fs::read_to_string(repo.worktree_path().join(".env"))
+            .ok()
+            .as_deref(),
+        Some("old\n")
     );
 }
 

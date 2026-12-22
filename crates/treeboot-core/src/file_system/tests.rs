@@ -477,3 +477,26 @@ fn copy_should_use_the_file_that_was_checked() {
         "checked"
     );
 }
+
+#[test]
+fn open_source_file_should_refuse_anything_but_a_regular_file() {
+    let temp = tempfile::TempDir::new().expect("tempdir should be created");
+    let directory = temp.path().join("directory");
+    fs::create_dir(&directory).expect("directory should be created");
+    let link = temp.path().join("link");
+    symlink_dir(&directory, &link).expect("link should be created");
+
+    for (path, reason) in [
+        (&directory, "source file type changed before apply"),
+        (&link, "source changed to a symlink before apply"),
+    ] {
+        let error = open_source_file(FileOperationKind::Copy, path, None)
+            .err()
+            .expect("source should be refused");
+        assert!(
+            error.to_string().contains(reason),
+            "unexpected error for {}: {error}",
+            path.display()
+        );
+    }
+}
