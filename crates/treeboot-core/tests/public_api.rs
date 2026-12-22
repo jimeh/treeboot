@@ -237,14 +237,28 @@ fn public_worktree_identity_api_should_type_unsupported_windows_paths() {
 #[test]
 fn public_worktree_path_lookup_should_be_case_sensitive_and_typed() {
     let repo = git_worktree();
-    let mut identity_options = WorktreeIdentityOptions::default();
-    identity_options.cwd = Some(repo.worktree_path().to_path_buf());
-    let current = inspect_worktree_id(identity_options).expect("current ID should resolve");
-    let changed = current.id.to_ascii_uppercase();
-    assert_ne!(changed, current.id);
+    let parent = TempDir::new().expect("candidate parent should be created");
+    // An all-digit ID has no other case, so use a path whose ID has a letter.
+    let (name, id) = (0..64)
+        .find_map(|index| {
+            let name = format!("candidate-{index}");
+            let mut options = WorktreeIdentityOptions::default();
+            options.path = Some(parent.path().join(&name));
+            let id = inspect_worktree_id(options)
+                .expect("candidate ID should resolve")
+                .id;
+            id.contains(|character: char| character.is_ascii_lowercase())
+                .then_some((name, id))
+        })
+        .expect("a candidate ID should contain a letter");
+    let path = add_git_worktree(repo.root_path(), parent.path(), &name);
+    let changed = id.to_ascii_uppercase();
 
     let mut inspection_options = WorktreeInspectionOptions::default();
     inspection_options.cwd = Some(repo.worktree_path().to_path_buf());
+    let resolved = inspect_worktree_path(&id, inspection_options.clone())
+        .expect("ID in its original case should match");
+    assert_eq!(resolved.path, canonical_path(&path));
     let error = inspect_worktree_path(&changed, inspection_options)
         .expect_err("case-changed ID should not match");
 
