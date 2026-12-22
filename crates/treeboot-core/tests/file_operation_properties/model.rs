@@ -127,9 +127,13 @@ const fn bare_parent(target: Option<Node>) -> Option<Node> {
 /// unsafe source symlink.
 fn apply(case: &Case, source: Node, target: Option<Node>) -> Option<Node> {
     // An in-scope link that dangles or leaves the root is a validation error.
-    if matches!(source, Node::Link(Referent::Missing | Referent::Elsewhere)) {
+    if matches!(
+        source,
+        Node::Link(Referent::Missing | Referent::SlashedFile | Referent::Elsewhere)
+    ) {
         return None;
     }
+    let source = rewritten(source);
 
     let applied = match (source, target) {
         (_, None) => created(case, source),
@@ -152,6 +156,15 @@ fn apply(case: &Case, source: Node, target: Option<Node>) -> Option<Node> {
     Some(applied)
 }
 
+/// Returns what a source link becomes in the target. The target is deeper than
+/// the source, so the text is always rewritten, without a trailing separator.
+pub const fn rewritten(source: Node) -> Node {
+    match source {
+        Node::Link(Referent::SlashedDirectory) => Node::Link(Referent::Directory),
+        source => source,
+    }
+}
+
 /// Returns whether sync has to write the target entry again.
 pub fn differs(compare: SyncCompare, source: Node, target: Node) -> bool {
     match (source, target) {
@@ -168,7 +181,7 @@ pub fn differs(compare: SyncCompare, source: Node, target: Node) -> bool {
             SyncCompare::Metadata => content.len() != old_content.len() || modified != old_modified,
             SyncCompare::Checksum => content != old_content,
         },
-        // A link on either side: only an identical link stays.
+        // A link on either side: only a link with the same text stays.
         _ => source != target,
     }
 }

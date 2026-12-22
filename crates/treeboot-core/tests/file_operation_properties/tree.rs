@@ -46,13 +46,17 @@ impl Node {
     }
 }
 
-/// What a link points at. The first three are in the root checkout for a
+/// What a link points at. All but the last are in the root checkout for a
 /// source link, and at the same path in the worktree for a target link. The
 /// last is outside both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Referent {
     File,
     Directory,
+    /// The file, by a text with a trailing separator. Such a link is broken.
+    SlashedFile,
+    /// The directory, by a text with a trailing separator.
+    SlashedDirectory,
     Missing,
     Elsewhere,
 }
@@ -63,12 +67,14 @@ pub fn link_text(side: &str, path: &Path, referent: Referent) -> PathBuf {
     let link = Path::new(side).join(path);
     let checkout = link.iter().next().expect("side should name a checkout");
     let destination: PathBuf = match referent {
-        Referent::File => [checkout, OsStr::new("ref"), OsStr::new("file")]
+        Referent::File | Referent::SlashedFile => [checkout, OsStr::new("ref"), OsStr::new("file")]
             .iter()
             .collect(),
-        Referent::Directory => [checkout, OsStr::new("ref"), OsStr::new("dir")]
-            .iter()
-            .collect(),
+        Referent::Directory | Referent::SlashedDirectory => {
+            [checkout, OsStr::new("ref"), OsStr::new("dir")]
+                .iter()
+                .collect()
+        }
         Referent::Missing => [checkout, OsStr::new("ref"), OsStr::new("missing")]
             .iter()
             .collect(),
@@ -86,9 +92,13 @@ pub fn link_text(side: &str, path: &Path, referent: Referent) -> PathBuf {
         .take_while(|(from, to)| from == to)
         .count();
 
-    std::iter::repeat_n(OsStr::new(".."), from.len() - shared)
+    let mut text: PathBuf = std::iter::repeat_n(OsStr::new(".."), from.len() - shared)
         .chain(to[shared..].iter().copied())
-        .collect()
+        .collect();
+    if matches!(referent, Referent::SlashedFile | Referent::SlashedDirectory) {
+        text.push("");
+    }
+    text
 }
 
 /// One path on disk, or a prediction of it in which `None` matches anything.
@@ -358,8 +368,10 @@ impl Fixture {
                     fs::create_dir_all(&path).expect("directory should be created");
                 }
                 Node::Link(referent) => {
-                    let to_directory =
-                        matches!(referent, Referent::Directory | Referent::Elsewhere);
+                    let to_directory = matches!(
+                        referent,
+                        Referent::Directory | Referent::SlashedDirectory | Referent::Elsewhere
+                    );
                     symlink(&link_target(referent), &path, to_directory)
                         .expect("symlink should be created");
                 }

@@ -306,7 +306,7 @@ fn case(
 fn filters_and_trees() -> BoxedStrategy<(Filters, Trees)> {
     prop_oneof![
         10 => (filters(), trees()),
-        2 => (filters(), lone_conflict()).prop_map(|(filters, (ignore, trees))| {
+        3 => (filters(), lone_conflict()).prop_map(|(filters, (ignore, trees))| {
             let (_, ignore_permissions, ignore_ownership) = filters;
             ((ignore, ignore_permissions, ignore_ownership), trees)
         }),
@@ -529,13 +529,20 @@ fn entry_pair() -> BoxedStrategy<Pair> {
     prop_oneof![
         3 => file().prop_map(|node| (Some(node), None)),
         4 => file().prop_map(|node| (None, Some(node))),
-        3 => file().prop_map(|node| (Some(node), Some(node))),
-        10 => file_and_variation().prop_map(both),
+        5 => file().prop_map(|node| (Some(node), Some(node))),
+        6 => file_and_variation().prop_map(both),
+        3 => file_and_rewrite().prop_map(both),
+        3 => file_and_drift().prop_map(both),
         1 => (file(), target_link()).prop_map(both),
         1 => target_link().prop_map(|link| (None, Some(link))),
         1 => source_link().prop_map(|link| (Some(link), None)),
         1 => source_link().prop_map(|link| (Some(link), Some(link))),
         1 => (source_link(), target_link()).prop_map(both),
+        2 => select(vec![
+            (Referent::File, Referent::SlashedFile),
+            (Referent::Directory, Referent::SlashedDirectory),
+        ])
+        .prop_map(|(source, target)| both((Node::Link(source), Node::Link(target)))),
         1 => (source_link(), file()).prop_map(both),
     ]
     .boxed()
@@ -585,6 +592,32 @@ fn file_and_variation() -> impl Strategy<Value = (Node, Node)> {
         })
 }
 
+/// A file and one of the same size with other content, which only its time or a
+/// checksum reveals.
+fn file_and_rewrite() -> impl Strategy<Value = (Node, Node)> {
+    (modified(), modified(), file_mode()).prop_map(|(modified, old_modified, mode)| {
+        let file = |content, modified| Node::File {
+            content,
+            modified,
+            mode: Some(mode),
+        };
+        (file("one", modified), file("two", old_modified))
+    })
+}
+
+/// A file and one with the same content but another time, which a checksum
+/// comparison repairs in place.
+fn file_and_drift() -> impl Strategy<Value = (Node, Node)> {
+    (content(), file_mode(), select(vec![0o444, 0o644])).prop_map(|(content, mode, old_mode)| {
+        let file = |modified, mode| Node::File {
+            content,
+            modified,
+            mode: Some(mode),
+        };
+        (file(1_200_000_000, mode), file(1_100_000_000, old_mode))
+    })
+}
+
 fn content() -> impl Strategy<Value = &'static str> {
     // "one" and "two" have the same size.
     prop_oneof![2 => Just("one"), 2 => Just("two"), 1 => Just("")]
@@ -612,8 +645,9 @@ fn target_directory() -> impl Strategy<Value = Node> {
 fn source_link() -> impl Strategy<Value = Node> {
     prop_oneof![
         5 => Just(Referent::File),
-        5 => Just(Referent::Directory),
-        1 => prop_oneof![Just(Referent::Missing), Just(Referent::Elsewhere)],
+        4 => Just(Referent::Directory),
+        2 => Just(Referent::SlashedDirectory),
+        1 => select(vec![Referent::Missing, Referent::SlashedFile, Referent::Elsewhere]),
     ]
     .prop_map(Node::Link)
 }

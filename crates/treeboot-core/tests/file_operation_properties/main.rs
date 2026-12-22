@@ -3,8 +3,6 @@
 //! See "File operation properties" in `docs/agents/validation.md` for how to
 //! reproduce a failure and what to do with it.
 
-use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use proptest::strategy::Strategy;
@@ -17,13 +15,11 @@ use treeboot_core::{
 };
 
 mod case;
-mod known_bugs;
 mod labels;
 mod model;
 mod tree;
 
 use case::{Case, any_case, copy_case, sync_case};
-use known_bugs::known_bug;
 use model::{Outcome, predict, reported_deletions};
 use tree::{Fixture, Snapshot, TARGET, TARGET_PARENT, below, symlinks_supported};
 
@@ -31,7 +27,7 @@ use tree::{Fixture, Snapshot, TARGET, TARGET_PARENT, below, symlinks_supported};
 /// runners.
 const CASES: u32 = 96;
 /// Reaches every situation in `labels.rs`.
-const SEED: u64 = 319;
+const SEED: u64 = 45;
 /// Bounds the search for a smaller failing case, so that a failure on a slow
 /// machine is reported instead of running into the time limit of a CI job.
 const MAX_SHRINK_MILLISECONDS: u32 = 60_000;
@@ -94,8 +90,8 @@ fn a_dry_run_should_touch_nothing() {
     };
     // The cases that the coverage test counts. A failure that a real run finds
     // too late may leave no trace there, depending on the directory order.
-    check_all("a_dry_run_should_touch_nothing", sync_case(), property);
-    check_all("a_dry_run_should_touch_nothing", copy_case(), property);
+    check("a_dry_run_should_touch_nothing", sync_case(), property);
+    check("a_dry_run_should_touch_nothing", copy_case(), property);
 }
 
 #[test]
@@ -266,29 +262,9 @@ fn default_config() -> Config {
 }
 
 /// Runs a property on random cases and reports the smallest failing one.
-///
-/// Skips the cases that a known bug keeps from succeeding.
 fn check(
     test: &str,
     cases: impl Strategy<Value = Case>,
-    property: impl Fn(&Case) -> Result<(), String>,
-) {
-    check_except(test, cases, known_bug, property);
-}
-
-/// Like [`check`], for properties that no known bug affects.
-fn check_all(
-    test: &str,
-    cases: impl Strategy<Value = Case>,
-    property: impl Fn(&Case) -> Result<(), String>,
-) {
-    check_except(test, cases, |_| None, property);
-}
-
-fn check_except(
-    test: &str,
-    cases: impl Strategy<Value = Case>,
-    skip: impl Fn(&Case) -> Option<&'static str>,
     property: impl Fn(&Case) -> Result<(), String>,
 ) {
     let cases = cases.prop_map(|case| {
@@ -300,19 +276,10 @@ fn check_except(
     });
     let config = contextualize_config(default_config());
     let (seed, count) = (config.rng_seed, config.cases);
-    let skipped = RefCell::new(BTreeMap::<_, u32>::new());
 
-    let result = TestRunner::new(config).run(&cases, |case| {
-        if let Some(bug) = skip(&case) {
-            *skipped.borrow_mut().entry(bug).or_default() += 1;
-            return Ok(());
-        }
-        property(&case).map_err(TestCaseError::fail)
-    });
+    let result =
+        TestRunner::new(config).run(&cases, |case| property(&case).map_err(TestCaseError::fail));
 
-    for (bug, skipped) in skipped.into_inner() {
-        println!("{test}: skipped {skipped} of {count} cases for known bug {bug}");
-    }
     match result {
         Ok(()) => {}
         Err(TestError::Abort(reason)) => panic!("could not generate cases: {reason}"),

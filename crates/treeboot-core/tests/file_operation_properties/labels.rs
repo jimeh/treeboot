@@ -9,7 +9,7 @@ use proptest::test_runner::{Config, TestRunner};
 use treeboot_core::SyncCompare;
 
 use crate::case::{Case, Operation};
-use crate::model::{Outcome, Scope, differs, predict};
+use crate::model::{Outcome, Scope, differs, predict, rewritten};
 use crate::tree::{Node, Referent};
 
 /// More failures than this leave too few cases that change something.
@@ -131,6 +131,9 @@ const SITUATIONS: &[Situation] = &[
     link_situation("source link to a directory", (11, 11), |facts| {
         facts.source_link(Referent::Directory)
     }),
+    link_situation("source link with a trailing separator", (3, 3), |facts| {
+        facts.source_link(Referent::SlashedDirectory)
+    }),
     link_situation("only a dangling source link fails", (1, 1), |facts| {
         facts.fails_only_for_source_link(Referent::Missing)
     }),
@@ -144,7 +147,22 @@ const SITUATIONS: &[Situation] = &[
         facts.any_link(|_, target| target == Some(Node::Link(Referent::Missing)))
     }),
     link_situation("target link that is already right", (3, 3), |facts| {
-        facts.any_link(|source, target| source == target)
+        facts.any_link(|source, target| source.map(rewritten) == target)
+    }),
+    link_situation("only a separator differs", (1, 1), |facts| {
+        facts.result().is_some()
+            && facts.any_applied(|source, target| {
+                matches!(
+                    (rewritten(source), target),
+                    (
+                        Node::Link(Referent::File),
+                        Some(Node::Link(Referent::SlashedFile))
+                    ) | (
+                        Node::Link(Referent::Directory),
+                        Some(Node::Link(Referent::SlashedDirectory))
+                    )
+                )
+            })
     }),
     situation("ignored path", (18, 18), |facts| {
         facts.any_source(|path| facts.case.is_ignored(&facts.case.source, path))
@@ -204,7 +222,8 @@ const SITUATIONS: &[Situation] = &[
             && facts.blocked_re_inclusions().all(|path| {
                 matches!(
                     facts.case.target[path],
-                    Node::Link(referent) if referent != Referent::File
+                    Node::Link(referent)
+                        if !matches!(referent, Referent::File | Referent::SlashedFile)
                 )
             })
     }),
@@ -219,6 +238,15 @@ const SITUATIONS: &[Situation] = &[
     situation("metadata-only repair", (3, 0), |facts| {
         facts.any_kept_file(|source, before, after| {
             before != after
+                && facts
+                    .compare()
+                    .is_some_and(|compare| !differs(compare, source.node(), before.node()))
+        })
+    }),
+    situation("repair of a read-only file", (1, 0), |facts| {
+        facts.any_kept_file(|source, before, after| {
+            before != after
+                && before.mode == Some(0o444)
                 && facts
                     .compare()
                     .is_some_and(|compare| !differs(compare, source.node(), before.node()))

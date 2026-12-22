@@ -90,10 +90,6 @@ fails when a change to the generator makes one of them too rare. Prefer to make
 such a situation more likely in the generator. If only a few rare ones are
 missing, another `SEED` in `main.rs` may be enough.
 
-`known_bugs.rs` skips the cases that hit a reported bug. Each test prints how
-many cases it skipped, which `--nocapture` shows. Remove an entry together with
-its fix.
-
 The seed and the number of cases are fixed, so every run checks the same cases.
 After changing how file operations are planned or executed, or how paths are
 filtered, also run many more cases with a random seed, which takes about a
