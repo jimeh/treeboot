@@ -172,7 +172,7 @@ fn apply(case: &Case, path: &Path, source: Node, result: &mut Tree) -> Result<()
 }
 
 /// Returns whether sync has to write the target entry again.
-pub fn differs(compare: SyncCompare, source: Node, target: Node) -> bool {
+fn differs(compare: SyncCompare, source: Node, target: Node) -> bool {
     match (source, target) {
         (
             Node::File {

@@ -5,8 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::case::{Case, Operation};
-use crate::model::{Outcome, Scope, differs, predict};
+use crate::case::Case;
+use crate::model::{Outcome, Scope, predict};
 use crate::tree::{Node, Referent, Tree};
 
 const EXPOSED: &str = "1: with any `!` rule, contents of ignored directories lose protection";
@@ -17,7 +17,6 @@ const FOUND_THROUGH_LINK: &str = "5: a deletion is missed where an ignored sourc
 const TARGET_NOT_DIRECTORY: &str = "6: delete fails where the target has an ignored file";
 const SUCCESS_THROUGH_LINK: &str = "7: a path counts as existing behind a link in the target";
 const DELETION_BEHIND_LINK: &str = "8: a deletion is planned behind a link in the target";
-const READ_ONLY_REPAIR: &str = "9: repairing a read-only target file fails on Windows";
 
 /// Returns the reported bug that keeps this case from behaving as the spec
 /// says, if any.
@@ -30,9 +29,6 @@ pub fn known_bug(case: &Case) -> Option<&'static str> {
         })
     {
         return None;
-    }
-    if cfg!(windows) && repairs_read_only_file(case) {
-        return Some(READ_ONLY_REPAIR);
     }
 
     // The other bugs need a directory source, because filters do not apply to
@@ -178,33 +174,4 @@ fn look_up(node: Node, below: &Path) -> Found {
             }
         }
     }
-}
-
-/// Treeboot opens a file for reading or for writing to set its modified time.
-/// Windows needs write access for that and refuses it for a read-only file. This
-/// follows from the source and has not been reproduced on Windows yet.
-fn repairs_read_only_file(case: &Case) -> bool {
-    let Operation::Sync { compare, .. } = case.operation else {
-        return false;
-    };
-    let is_read_only = |mode: Option<u32>| mode.is_some_and(|mode| mode & 0o222 == 0);
-    case.scopes().into_iter().any(|(path, scope)| {
-        let (source, target) = (case.source[path], case.target.get(path).copied());
-        let (
-            Node::File { modified, mode, .. },
-            Some(Node::File {
-                modified: old_modified,
-                mode: old_mode,
-                ..
-            }),
-        ) = (source, target)
-        else {
-            return false;
-        };
-        let drifted = modified != old_modified || (!case.ignore_permissions && !is_read_only(mode));
-        scope == Scope::Applied
-            && is_read_only(old_mode)
-            && drifted
-            && target.is_some_and(|target| !differs(compare, source, target))
-    })
 }
