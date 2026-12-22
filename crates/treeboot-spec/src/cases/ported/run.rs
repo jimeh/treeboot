@@ -1219,6 +1219,30 @@ commands = [{{ run = "pwd", env = {{ {variable} = "override" }} }}]
     }
 }
 
+pub(crate) fn run_should_reject_source_symlink_to_file_with_trailing_separator() {
+    let repo = git_worktree();
+    let source = repo.root_path().join("shared");
+    write_tree(&source, &[("file", "new\n")]);
+    symlink_file(
+        format!("file{}", std::path::MAIN_SEPARATOR),
+        source.join("link"),
+    );
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        r#"copy = ["shared/file", "shared/link"]"#,
+    );
+
+    for command in [&["check"][..], &["plan"], &["run", "--force"]] {
+        treeboot()
+            .args(command)
+            .current_dir(repo.worktree_path())
+            .assert()
+            .failure();
+
+        assert!(!repo.worktree_path().join("shared").exists());
+    }
+}
+
 pub(crate) fn run_unsafe_source_symlink_should_exit_with_config_error() {
     let repo = git_worktree();
     let config = repo.worktree_path().join(".treeboot.toml");

@@ -510,27 +510,44 @@ pub(crate) fn sync_should_preserve_equivalent_symlink_text() {
 }
 
 pub(crate) fn copy_and_sync_should_reject_source_symlink_to_file_with_trailing_separator() {
-    let text = format!("file{}", std::path::MAIN_SEPARATOR);
+    let repo = git_worktree();
+    let source = repo.root_path().join("shared");
+    write_tree(&source, &[("file", "new\n")]);
+    symlink_file(
+        format!("file{}", std::path::MAIN_SEPARATOR),
+        source.join("link"),
+    );
+    assert!(std::fs::read_to_string(source.join("link")).is_err());
+    let targets = ["shared", "nested/deep/shared"].map(|path| repo.worktree_path().join(path));
+    let existing = [("file", "old\n"), ("link", "keep\n")];
+    for target in &targets {
+        write_tree(target, &existing);
+    }
 
     // Only a link at another depth needs a rewrite, which drops the separator.
-    for target in ["shared", "nested/deep/shared"] {
-        for command in [&["copy", "--force"][..], &["sync"], &["sync", "--dry-run"]] {
-            let repo = git_worktree();
-            let source = repo.root_path().join("shared");
-            let target_path = repo.worktree_path().join(target);
-            write_tree(&source, &[("file", "new\n")]);
-            write_tree(&target_path, &[("file", "old\n"), ("link", "keep\n")]);
-            symlink_file(&text, source.join("link"));
-            assert!(std::fs::read_to_string(source.join("link")).is_err());
-
+    for paths in [
+        &["shared"][..],
+        &["shared", "--target", "nested/deep/shared"],
+        &["shared/link"],
+        &["shared/link", "--target", "nested/deep/shared/link"],
+        &["shared/file", "shared/link"],
+    ] {
+        for command in [
+            &["copy"][..],
+            &["copy", "--force"],
+            &["sync"],
+            &["sync", "--dry-run"],
+        ] {
             treeboot()
                 .args(command)
-                .args(["shared", "--target", target])
+                .args(paths)
                 .current_dir(repo.worktree_path())
                 .assert()
                 .failure();
 
-            assert_tree(&target_path, &[("file", "old\n"), ("link", "keep\n")]);
+            for target in &targets {
+                assert_tree(target, &existing);
+            }
         }
     }
 }
