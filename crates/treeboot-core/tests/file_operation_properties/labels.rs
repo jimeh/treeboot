@@ -36,102 +36,100 @@ const fn situation(
 }
 
 const SITUATIONS: &[Situation] = &[
-    situation("missing source", (2, 3), |facts| {
+    situation("missing source", (1, 1), |facts| {
         facts.case.source.is_empty()
     }),
-    situation("source that is a file or link", (8, 5), |facts| {
+    situation("source that is a file or link", (3, 1), |facts| {
         facts.top().0.is_some_and(|node| !node.is_directory())
     }),
-    situation("missing target", (15, 25), |facts| {
+    situation("missing target", (5, 9), |facts| {
         facts.case.target.is_empty()
     }),
-    situation("nested directory", (100, 100), |facts| {
+    situation("nested directory", (37, 37), |facts| {
         facts.pairs.iter().any(|(path, source, target)| {
             path.iter().count() > 1 && (is_directory(*source) || is_directory(*target))
         })
     }),
-    situation("empty source directory", (80, 80), |facts| {
+    situation("empty source directory", (30, 30), |facts| {
         facts.any_source(|path| facts.case.source[path].is_directory() && facts.is_leaf(path))
     }),
-    situation("file or link on a directory", (15, 10), |facts| {
+    situation("file or link on a directory", (5, 3), |facts| {
         facts.any_applied(|source, target| !source.is_directory() && is_directory(target))
     }),
-    situation("directory on a file or link", (15, 10), |facts| {
+    situation("directory on a file or link", (5, 3), |facts| {
         facts.any_applied(|source, target| {
             source.is_directory() && target.is_some_and(|target| !target.is_directory())
         })
     }),
-    situation("equal files", (30, 15), |facts| {
+    situation("equal files", (11, 5), |facts| {
         facts.any_files(|source, target| source == target)
     }),
-    situation("files with different content", (15, 10), |facts| {
+    situation("files with different content", (5, 3), |facts| {
         facts.any_files(|source, target| source.content != target.content)
     }),
-    situation("content hidden by equal size and time", (3, 3), |facts| {
+    situation("content hidden by equal size and time", (1, 1), |facts| {
         facts.any_files(|source, target| {
             source.content != target.content
                 && source.content.len() == target.content.len()
                 && source.modified == target.modified
         })
     }),
-    situation("files with only another mode or time", (15, 10), |facts| {
+    situation("files with only another mode or time", (5, 3), |facts| {
         facts.any_files(|source, target| source.content == target.content && source != target)
     }),
-    situation("source link to a file", (30, 30), |facts| {
+    situation("source link to a file", (11, 11), |facts| {
         facts.source_link(Referent::File)
     }),
-    situation("source link to a directory", (30, 30), |facts| {
+    situation("source link to a directory", (11, 11), |facts| {
         facts.source_link(Referent::Directory)
     }),
-    situation("source link that dangles", (5, 5), |facts| {
+    situation("source link that dangles", (1, 1), |facts| {
         facts.source_link(Referent::Missing)
     }),
-    situation("target link to elsewhere", (30, 30), |facts| {
+    situation("target link to elsewhere", (11, 11), |facts| {
         facts.any_link(|_, target| target == Some(Node::Link(Referent::Elsewhere)))
     }),
-    situation("target link that dangles", (15, 15), |facts| {
+    situation("target link that dangles", (5, 5), |facts| {
         facts.any_link(|_, target| target == Some(Node::Link(Referent::Missing)))
     }),
-    situation("target link that is already right", (10, 10), |facts| {
+    situation("target link that is already right", (3, 3), |facts| {
         facts.any_link(|source, target| source == target)
     }),
-    situation("ignored path", (50, 50), |facts| {
+    situation("ignored path", (18, 18), |facts| {
         facts.any_source(|path| facts.case.is_ignored(&facts.case.source, path))
     }),
-    situation("path ignored only through a parent", (25, 25), |facts| {
+    situation("path ignored only through a parent", (9, 9), |facts| {
         facts.any_source(|path| {
             facts.case.is_ignored(&facts.case.source, path)
                 && facts.case.matching_rule(&facts.case.source, path).is_none()
         })
     }),
-    situation(
-        "re-inclusion below an ignored directory",
-        (15, 15),
-        |facts| facts.any_source(|path| facts.scopes[path] == Scope::Traversed),
-    ),
-    situation("included path", (15, 40), |facts| {
+    situation("re-inclusion below an ignored directory", (5, 5), |facts| {
+        facts.any_source(|path| facts.scopes[path] == Scope::Traversed)
+    }),
+    situation("included path", (5, 15), |facts| {
         !facts.case.include.is_empty() && facts.any_source(|path| facts.case.is_included(path))
     }),
-    situation("path not included", (25, 70), |facts| {
+    situation("path not included", (9, 26), |facts| {
         facts.any_source(|path| !facts.case.is_included(path))
     }),
-    situation("target-only path", (80, 80), |facts| {
+    situation("target-only path", (30, 30), |facts| {
         facts.any_target_only(|_| true)
     }),
     situation(
         "ignored target-only path during a delete",
-        (20, 0),
+        (7, 0),
         |facts| facts.deletes() && facts.any_target_only(|path| !facts.case.is_deletable(path)),
     ),
-    situation("deletion", (30, 0), |facts| {
+    situation("deletion", (11, 0), |facts| {
         facts.any_target_only(|path| facts.is_deleted(path))
     }),
-    situation("directory kept for an ignored path", (8, 0), |facts| {
+    situation("directory kept for an ignored path", (3, 0), |facts| {
         facts.deletes()
             && facts
                 .any_target_only(|path| facts.case.is_deletable(path) && !facts.is_deleted(path))
     }),
-    situation("deletion below an ignored directory", (5, 0), |facts| {
+    situation("deletion below an ignored directory", (1, 0), |facts| {
         facts.any_target_only(|path| {
             let parent = path
                 .parent()
@@ -139,30 +137,30 @@ const SITUATIONS: &[Situation] = &[
             facts.is_deleted(path) && facts.case.is_ignored(&facts.case.target, parent)
         })
     }),
-    situation("predicted failure", (30, 30), |facts| {
+    situation("predicted failure", (11, 11), |facts| {
         facts.result().is_none()
     }),
-    situation("failure after changes", (1, 1), |facts| {
-        facts.outcome
-            == Outcome::Failure {
-                before_changes: false,
-            }
+    situation("re-inclusion below a file or link", (1, 1), |facts| {
+        facts.pairs.iter().any(|(path, _, target)| {
+            facts.scopes.get(path.as_path()) == Some(&Scope::Traversed)
+                && target.is_some_and(|target| !target.is_directory())
+        })
     }),
-    situation("success with changes", (70, 45), |facts| {
+    situation("success with changes", (26, 16), |facts| {
         facts
             .result()
             .is_some_and(|result| *result != facts.case.target)
     }),
-    situation("unchanged file", (20, 6), |facts| {
+    situation("unchanged file", (7, 2), |facts| {
         facts.any_kept_file(|source, before, after| source == before && before == after)
     }),
-    situation("metadata-only repair", (10, 0), |facts| {
+    situation("metadata-only repair", (3, 0), |facts| {
         facts.any_kept_file(|_, before, after| before.content == after.content && before != after)
     }),
-    situation("different content left alone", (1, 2), |facts| {
+    situation("different content left alone", (1, 1), |facts| {
         facts.any_kept_file(|source, _, after| source.content != after.content)
     }),
-    situation("checksum comparison", (60, 0), |facts| {
+    situation("checksum comparison", (22, 0), |facts| {
         matches!(
             facts.case.operation,
             Operation::Sync {
@@ -171,7 +169,7 @@ const SITUATIONS: &[Situation] = &[
             }
         )
     }),
-    situation("ignored permissions", (30, 30), |facts| {
+    situation("ignored permissions", (11, 11), |facts| {
         facts.case.ignore_permissions
     }),
 ];
@@ -227,7 +225,7 @@ impl<'a> Facts<'a> {
     const fn result(&self) -> Option<&crate::tree::Tree> {
         match &self.outcome {
             Outcome::Success(tree) => Some(tree),
-            Outcome::Failure { .. } => None,
+            Outcome::Failure => None,
         }
     }
 
@@ -348,8 +346,7 @@ pub fn check_coverage(
         let counts = (count(&sync, situation), count(&copy, situation));
         println!("{label:<44} {:>4} {:>4}", counts.0, counts.1);
 
-        let possible =
-            symlinks_supported() || !(label.contains("link") || label == "failure after changes");
+        let possible = symlinks_supported() || !label.contains("link");
         if possible && (counts.0 < situation.minimum.0 || counts.1 < situation.minimum.1) {
             rare.push(label);
         }

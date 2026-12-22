@@ -15,8 +15,8 @@ use crate::tree::{Node, Referent, Tree};
 pub enum Outcome {
     /// The operation succeeds and leaves this target tree.
     Success(Tree),
-    /// The operation fails, and changes nothing if `before_changes` is set.
-    Failure { before_changes: bool },
+    /// The operation fails before it changes anything.
+    Failure,
 }
 
 pub fn predict(case: &Case) -> Outcome {
@@ -25,36 +25,22 @@ pub fn predict(case: &Case) -> Outcome {
     }
 
     let mut result = case.target.clone();
-    let mut failures = Vec::new();
     for (path, scope) in case.scopes() {
-        let applied = match scope {
-            Scope::Applied => apply(case, path, case.source[path], &mut result),
-            Scope::Traversed => create_bare_parent(path, &mut result),
-            Scope::Skipped => Ok(()),
+        let node = match scope {
+            Scope::Applied => apply(case, case.source[path], result.get(path).copied()),
+            Scope::Traversed => bare_parent(result.get(path).copied()),
+            Scope::Skipped => continue,
         };
-        failures.extend(applied.err());
-    }
-    if !failures.is_empty() {
-        return Outcome::Failure {
-            before_changes: failures.contains(&Failure::Conflict),
+        let Some(node) = node else {
+            return Outcome::Failure;
         };
+        result.insert(path.to_path_buf(), node);
     }
 
     if case.deletes() && case.source[Path::new("")].is_directory() {
         delete_target_only(case, &mut result);
     }
     Outcome::Success(result)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Failure {
-    /// A case of the conflict table or an unsafe source symlink, which fail
-    /// before any change.
-    Conflict,
-    /// An ignored directory leads to a re-included path, but the target has a
-    /// file or link in its place. The spec requires a real directory there and
-    /// checks that again before each change, so earlier changes may remain.
-    Ancestor,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,38 +113,34 @@ fn matches(pattern: &Pattern, tree: &Tree, path: &Path) -> bool {
     pattern.matches(path, tree.get(path).is_some_and(|node| node.is_directory()))
 }
 
-fn create_bare_parent(path: &Path, result: &mut Tree) -> Result<(), Failure> {
-    match result.get(path) {
-        Some(Node::Directory { .. }) => Ok(()),
-        // Unix finds the file while planning, because nothing can be below it.
-        Some(Node::File { .. }) if cfg!(unix) => Err(Failure::Conflict),
-        Some(_) => Err(Failure::Ancestor),
-        None => {
-            result.insert(path.to_path_buf(), Node::Directory { mode: None });
-            Ok(())
-        }
+/// Returns the target of an ignored directory that leads to an in-scope path,
+/// or `None` if the operation fails because it is not a real directory.
+const fn bare_parent(target: Option<Node>) -> Option<Node> {
+    match target {
+        None => Some(Node::Directory { mode: None }),
+        Some(Node::Directory { .. }) => target,
+        Some(_) => None,
     }
 }
 
-fn apply(case: &Case, path: &Path, source: Node, result: &mut Tree) -> Result<(), Failure> {
+/// Returns the new target of an in-scope path, or `None` for a conflict or an
+/// unsafe source symlink.
+fn apply(case: &Case, source: Node, target: Option<Node>) -> Option<Node> {
     // A dangling link in scope is a validation error.
     if source == Node::Link(Referent::Missing) {
-        return Err(Failure::Conflict);
+        return None;
     }
 
-    let target = result.get(path).copied();
     let applied = match (source, target) {
         (_, None) => created(case, source),
         (Node::Directory { .. }, Some(target @ Node::Directory { .. })) => match case.operation {
             Operation::Sync { .. } => repaired(case, source, target),
-            Operation::Copy(CopyMode::Strict) => return Err(Failure::Conflict),
+            Operation::Copy(CopyMode::Strict) => return None,
             Operation::Copy(_) => target,
         },
-        (Node::Directory { .. }, Some(_)) | (_, Some(Node::Directory { .. })) => {
-            return Err(Failure::Conflict);
-        }
+        (Node::Directory { .. }, Some(_)) | (_, Some(Node::Directory { .. })) => return None,
         (_, Some(target)) => match case.operation {
-            Operation::Copy(CopyMode::Strict) => return Err(Failure::Conflict),
+            Operation::Copy(CopyMode::Strict) => return None,
             Operation::Copy(CopyMode::Default) => target,
             Operation::Copy(CopyMode::Force) => created(case, source),
             Operation::Sync { compare, .. } if differs(compare, source, target) => {
@@ -167,8 +149,7 @@ fn apply(case: &Case, path: &Path, source: Node, result: &mut Tree) -> Result<()
             Operation::Sync { .. } => repaired(case, source, target),
         },
     };
-    result.insert(path.to_path_buf(), applied);
-    Ok(())
+    Some(applied)
 }
 
 /// Returns whether sync has to write the target entry again.

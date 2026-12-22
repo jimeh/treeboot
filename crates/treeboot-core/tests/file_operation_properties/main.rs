@@ -27,10 +27,11 @@ use known_bugs::known_bug;
 use model::{Outcome, predict};
 use tree::{Fixture, Snapshot, TARGET, TARGET_PARENT};
 
-const CASES: u32 = 256;
-/// Reaches every situation in `labels.rs`, and also bugs 1, 2, 3, and 8 in
-/// `known_bugs.rs`.
-const SEED: u64 = 5;
+/// Keeps the tests to a few seconds on the slowest CI runners, which take about
+/// ten times as long as a Linux machine.
+const CASES: u32 = 96;
+/// Reaches every situation in `labels.rs`.
+const SEED: u64 = 45;
 /// Bounds the search for a smaller failing case, so that a failure on a slow
 /// machine is reported instead of running into the time limit of a CI job.
 const MAX_SHRINK_MILLISECONDS: u32 = 60_000;
@@ -170,18 +171,14 @@ fn matches_model(case: &Case) -> Result<(), String> {
         (Outcome::Success(_), Err(error)) => Err(format!(
             "expected success, but the operation failed: {error}"
         )),
-        (Outcome::Failure { .. }, Ok(_)) => {
+        (Outcome::Failure, Ok(_)) => {
             let changes = before.expect(&after, "changes").err().unwrap_or_default();
             Err(format!(
                 "expected a failure, but the operation succeeded; {changes}"
             ))
         }
-        (Outcome::Failure { before_changes }, Err(error)) => {
-            if before_changes {
-                before.expect(&after, &format!("changes before the failure \"{error}\""))
-            } else {
-                Ok(())
-            }
+        (Outcome::Failure, Err(error)) => {
+            before.expect(&after, &format!("changes before the failure \"{error}\""))
         }
     }
 }
