@@ -160,7 +160,8 @@ impl Worktree {
     /// performing discovery or filesystem validation.
     ///
     /// The supplied `root_path` is also treated as Git's main-worktree identity
-    /// for [`Self::is_root`].
+    /// for [`Self::is_root`]. Relative paths resolve from the process's current
+    /// directory whenever they are used.
     #[must_use]
     pub fn from_parts(
         root_path: PathBuf,

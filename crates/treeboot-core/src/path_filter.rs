@@ -1004,6 +1004,8 @@ pub(crate) fn include_matches_any_source_path(
 
 #[cfg(all(test, target_os = "linux"))]
 mod git_parity;
+#[cfg(test)]
+mod scanner_tests;
 
 #[cfg(test)]
 mod tests {

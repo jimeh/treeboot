@@ -48,11 +48,14 @@ pub(crate) fn normalize_lexical(path: &Path) -> PathBuf {
             Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
             Component::RootDir => normalized.push(component.as_os_str()),
             Component::CurDir => {}
-            Component::ParentDir => {
-                if !normalized.pop() && !normalized.has_root() {
-                    normalized.push(component.as_os_str());
+            // `pop` would also remove an earlier `..`, so only pop a name.
+            Component::ParentDir => match normalized.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    normalized.pop();
                 }
-            }
+                _ if normalized.has_root() => {}
+                _ => normalized.push(component.as_os_str()),
+            },
             Component::Normal(part) => normalized.push(part),
         }
     }
@@ -115,6 +118,7 @@ const fn unsupported_windows_path_reason(_path: &Path) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{destination, short_paths};
 
     #[test]
     fn normalize_lexical_should_resolve_parent_components() {
@@ -122,6 +126,50 @@ mod tests {
             normalize_lexical(Path::new("/repo/worktree/../outside")),
             PathBuf::from("/repo/outside")
         );
+    }
+
+    #[test]
+    fn normalize_lexical_should_shorten_every_path_without_moving_it() {
+        let failures: Vec<_> = short_paths(8)
+            .iter()
+            .filter_map(|text| {
+                let path = Path::new(text);
+                let expected = destination(path);
+                let normalized = normalize_lexical(path);
+                let shortest =
+                    usize::from(expected.absolute) + expected.climbs + expected.names.len();
+                (destination(&normalized) != expected
+                    || normalized.components().count() != shortest)
+                    .then(|| format!("{text:?} -> {normalized:?}"))
+            })
+            .collect();
+
+        assert!(
+            failures.is_empty(),
+            "{} failures, first: {:#?}",
+            failures.len(),
+            &failures[..failures.len().min(8)]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn normalize_lexical_should_keep_windows_prefixes_and_roots() {
+        for (path, expected) in [
+            (r"C:\..\a", r"C:\a"),
+            (r"C:\a\..\..\b", r"C:\b"),
+            (r"C:a\..\b", r"C:b"),
+            (r"C:..\..\a", r"C:..\..\a"),
+            (r"\..\a", r"\a"),
+            (r"\\server\share\a\..\..\b", r"\\server\share\b"),
+            (r"\\?\C:\a\..\..\b", r"\\?\C:\b"),
+        ] {
+            assert_eq!(
+                normalize_lexical(Path::new(path)),
+                PathBuf::from(expected),
+                "{path}"
+            );
+        }
     }
 
     #[test]

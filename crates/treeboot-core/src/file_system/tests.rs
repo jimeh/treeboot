@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
-use crate::test_support::symlink_dir;
+use crate::test_support::{destination, short_paths, symlink_dir};
 use crate::{ActionPlan, FileOperationKind, PlanOrigin, Worktree};
 
 /// A [`Read`] adapter that hands back bytes in a scripted sequence of short
@@ -413,4 +413,25 @@ fn preserved_source_link_should_normalize_absolute_root_local_targets() {
     assert_eq!(link_target, PathBuf::from("dir"));
     assert_eq!(final_target, worktree.join("shared/dir"));
     assert!(target_is_dir);
+}
+
+#[test]
+fn relative_path_should_lead_from_one_path_to_the_other() {
+    let paths = short_paths(4);
+    let mut resolved = 0;
+    for from in paths.iter().map(Path::new) {
+        for to in paths.iter().map(Path::new) {
+            let Some(relative) = relative_path(from, to) else {
+                continue;
+            };
+            resolved += 1;
+            assert_eq!(
+                destination(&from.join(&relative)),
+                destination(to),
+                "from {from:?} to {to:?}: {relative:?}"
+            );
+        }
+    }
+
+    assert!(resolved > 0, "some pairs should have a relative path");
 }

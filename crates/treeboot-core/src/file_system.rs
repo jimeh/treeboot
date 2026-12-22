@@ -4,7 +4,7 @@ use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 use crate::file_actions::{MetadataPolicy, MetadataTarget};
-use crate::paths;
+use crate::paths::{self, normalize_lexical};
 use crate::{
     ActionPlan, Error, FileOperationKind, PlannedFileOperation, Reporter, Result, SyncCompare,
 };
@@ -1071,26 +1071,6 @@ fn comparable_components(path: &Path) -> Option<Vec<PathBuf>> {
     }
 
     Some(components)
-}
-
-fn normalize_lexical(path: &Path) -> PathBuf {
-    let mut normalized = PathBuf::new();
-
-    for component in path.components() {
-        match component {
-            Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
-            Component::RootDir => normalized.push(component.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !normalized.pop() && !normalized.has_root() {
-                    normalized.push(component.as_os_str());
-                }
-            }
-            Component::Normal(part) => normalized.push(part),
-        }
-    }
-
-    normalized
 }
 
 #[cfg(unix)]

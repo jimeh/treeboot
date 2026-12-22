@@ -24,6 +24,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 
 use super::{PathIgnoreRules, PathIncludeRules};
+use crate::test_support::sequences;
 
 /// The most failures one panic message lists.
 const MAX_LISTED_FAILURES: usize = 20;
@@ -196,24 +197,6 @@ fn brace_family(expected: Counts) -> Family {
         cases,
         expected,
     }
-}
-
-/// Returns every sequence of up to `max_tokens` tokens, including the empty
-/// one.
-fn sequences(tokens: &[&str], max_tokens: usize) -> Vec<String> {
-    let mut all = vec![String::new()];
-    let mut longest = 0..1;
-    for _ in 0..max_tokens {
-        let end = all.len();
-        for index in longest {
-            for token in tokens {
-                all.push(format!("{}{token}", all[index]));
-            }
-        }
-        longest = end..all.len();
-    }
-
-    all
 }
 
 fn plain_cases(patterns: impl Iterator<Item = String>) -> Vec<Case> {
