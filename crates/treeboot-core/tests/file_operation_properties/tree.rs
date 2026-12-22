@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs::{self, File, FileTimes, FileType};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
@@ -400,11 +401,9 @@ fn at(seconds: u64) -> SystemTime {
 }
 
 fn write_file(path: &Path, content: &str, modified: u64, mode: u32) {
-    fs::write(path, content).expect("file should be written");
-    let file = File::options()
-        .write(true)
-        .open(path)
-        .expect("file should open");
+    let mut file = File::create(path).expect("file should be created");
+    file.write_all(content.as_bytes())
+        .expect("file should be written");
     file.set_times(FileTimes::new().set_modified(at(modified)))
         .expect("modified time should be set");
     set_mode(path, mode);

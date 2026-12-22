@@ -31,6 +31,9 @@ const CASES: u32 = 256;
 /// Reaches every situation in `labels.rs`, and also bugs 1, 2, 3, and 8 in
 /// `known_bugs.rs`.
 const SEED: u64 = 5;
+/// Bounds the search for a smaller failing case, so that a failure on a slow
+/// machine is reported instead of running into the time limit of a CI job.
+const MAX_SHRINK_MILLISECONDS: u32 = 60_000;
 
 #[test]
 fn a_second_identical_run_should_change_nothing() {
@@ -196,6 +199,7 @@ fn default_config() -> Config {
         rng_seed: RngSeed::Fixed(SEED),
         failure_persistence: None,
         max_shrink_iters: 20_000,
+        max_shrink_time: MAX_SHRINK_MILLISECONDS,
         ..Config::default()
     }
 }
