@@ -12,7 +12,14 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { basename, delimiter, dirname, join, resolve } from "node:path";
+import {
+  basename,
+  delimiter,
+  dirname,
+  join,
+  relative,
+  resolve,
+} from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
@@ -97,7 +104,12 @@ try {
     platform,
     facade,
   ]);
-  await smokeInstall("bun", ["add", "--ignore-scripts", platform, facade]);
+  // Where this version is published, `bun add` alone also installs the registry
+  // copy of the platform package under the facade, which resolves that copy. The
+  // override makes the staged tarball satisfy the facade's dependency too.
+  await smokeInstall("bun", ["add", "--ignore-scripts", platform, facade], {
+    [platformPackage.npmName]: platform,
+  });
   await smokeMissingOptional(facade);
   console.log(
     `Host npm smoke passed for ${platformPackage.npmName} using ${basename(binaryPath)}`,
@@ -109,35 +121,24 @@ try {
 async function smokeInstall(
   manager: "bun" | "npm",
   installArguments: readonly string[],
+  tarballOverrides: Readonly<Record<string, string>> = {},
 ): Promise<void> {
   const directory = join(temporaryDirectory, `install-${manager}`);
   await mkdir(directory);
+  // Relative specifiers with forward slashes keep Windows drive letters and
+  // backslashes out of the `file:` references.
+  const overrides = Object.fromEntries(
+    Object.entries(tarballOverrides).map(([name, tarball]) => [
+      name,
+      `file:${relative(directory, tarball).replaceAll("\\", "/")}`,
+    ]),
+  );
   await writeFile(
     join(directory, "package.json"),
-    '{"name":"treeboot-smoke","private":true,"type":"module"}\n',
+    `${JSON.stringify({ name: "treeboot-smoke", private: true, type: "module", overrides })}\n`,
   );
   await run([manager, ...installArguments], directory);
-  await run(
-    [
-      "node",
-      "--input-type=module",
-      "--eval",
-      'import { getBinaryPath, spawnTreebootSync } from "treeboot"; ' +
-        "const path = getBinaryPath(); " +
-        "const result = spawnTreebootSync(['--version'], { encoding: 'utf8' }); " +
-        "if (!path || result.status !== 0 || !result.stdout.includes('treeboot')) process.exit(1);",
-    ],
-    directory,
-  );
-  await run(
-    [
-      "node",
-      "--eval",
-      "const api = require('treeboot'); " +
-        "if (!api.getBinaryPath().includes('@treeboot-rs')) process.exit(1);",
-    ],
-    directory,
-  );
+  await assertNodeApiRunsStagedBinary(manager, directory);
   if (manager === "npm") {
     await writeFile(
       join(directory, "consumer.cts"),
@@ -205,11 +206,9 @@ async function smokeInstall(
       `${manager} installed treeboot shim returned no version output`,
     );
   }
-  // Bun only checks the pattern: where this version is published, `bun add`
-  // resolves a nested registry copy of the platform package.
-  if (manager === "npm" && versionOutput.trim() !== binaryVersionOutput) {
+  if (versionOutput.trim() !== binaryVersionOutput) {
     throw new Error(
-      `npm launcher printed '${versionOutput.trim()}', not the staged ` +
+      `${manager} launcher printed '${versionOutput.trim()}', not the staged ` +
         `binary's '${binaryVersionOutput}'`,
     );
   }
@@ -228,6 +227,67 @@ async function smokeInstall(
       localBinDirectory,
       launcherDirectory,
       runtimeDirectory,
+    );
+  }
+}
+
+// A published binary can print the same version as the staged one, so compare
+// the contents of the binary that each facade entry point resolves. The local
+// launcher resolves it the same way.
+async function assertNodeApiRunsStagedBinary(
+  manager: "bun" | "npm",
+  directory: string,
+): Promise<void> {
+  const esmBinaryPath = await runWithOutput(
+    [
+      "node",
+      "--input-type=module",
+      "--eval",
+      'import { getBinaryPath } from "treeboot"; ' +
+        "process.stdout.write(getBinaryPath());",
+    ],
+    directory,
+    process.env,
+  );
+  const commonJsBinaryPath = await runWithOutput(
+    [
+      "node",
+      "--eval",
+      "process.stdout.write(require('treeboot').getBinaryPath());",
+    ],
+    directory,
+    process.env,
+  );
+  const stagedBinary = await readFile(binaryPath);
+  for (const [entryPoint, resolvedPath] of [
+    ["ESM", esmBinaryPath],
+    ["CommonJS", commonJsBinaryPath],
+  ] as const) {
+    if (!stagedBinary.equals(await readFile(resolvedPath))) {
+      throw new Error(
+        `${manager} install: the ${entryPoint} facade resolves ${resolvedPath}, ` +
+          `which is not the staged binary ${binaryPath}`,
+      );
+    }
+  }
+
+  const spawnOutput = await runWithOutput(
+    [
+      "node",
+      "--input-type=module",
+      "--eval",
+      'import { spawnTreebootSync } from "treeboot"; ' +
+        "const result = spawnTreebootSync(['--version'], { encoding: 'utf8' }); " +
+        "process.stdout.write(result.stdout ?? ''); " +
+        "process.exitCode = result.status ?? 1;",
+    ],
+    directory,
+    process.env,
+  );
+  if (spawnOutput.trim() !== binaryVersionOutput) {
+    throw new Error(
+      `${manager} install: spawnTreebootSync printed '${spawnOutput.trim()}', ` +
+        `not the staged binary's '${binaryVersionOutput}'`,
     );
   }
 }
