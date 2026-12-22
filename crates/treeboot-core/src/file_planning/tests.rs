@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::*;
 use crate::file_actions::FileAction;
-use crate::test_support::symlink_dir;
+use crate::test_support::{case_aliases, symlink_dir};
 use crate::validation::PlannedFileOperationParts;
 use crate::{
     ActionPlan, Error, FileOperationKind, PlanOrigin, PlannedFileOperation, PlannedFileStatus,
@@ -784,4 +784,206 @@ fn reincluded_path_should_reject_ignored_target_parent_that_is_not_a_directory()
             );
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn sync_should_not_repair_metadata_of_ignored_target_with_another_spelling() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (root, worktree) = temp_workspace("alias-metadata");
+    if !case_aliases(&worktree) {
+        return;
+    }
+    write_files(&root.join("shared"), &["Local.env", "Vendor/f"]);
+    write_files(&worktree.join("shared"), &["local.env", "vendor/f"]);
+    for (path, mode) in [("local.env", 0o600), ("vendor/f", 0o600), ("vendor", 0o700)] {
+        fs::set_permissions(
+            worktree.join("shared").join(path),
+            fs::Permissions::from_mode(mode),
+        )
+        .expect("target permissions should change");
+    }
+    let operation = sync_delete_operation(&root, &worktree, &["vendor", "local.env"]);
+    let plan = plan(&root, &worktree, vec![operation.clone()]);
+
+    let group = plan_file_operation_group(&plan, &operation, FilePlanningOptions::default())
+        .expect("sync should plan");
+
+    assert_eq!(action_targets(&group.actions), Vec::<String>::new());
+}
+
+#[test]
+fn sync_delete_should_plan_each_deletion_once_across_nested_target_aliases() {
+    let (root, worktree) = temp_workspace("alias-delete-once");
+    if !case_aliases(&worktree) {
+        return;
+    }
+    write_files(
+        &root.join("shared"),
+        &[
+            "Vendor/f",
+            "Vendor/Keep/f",
+            "Vendor/Keep/Tmp/f",
+            "Vendor/Keep/Tmp/Back/f",
+        ],
+    );
+    write_files(
+        &worktree.join("shared"),
+        &[
+            "extra/f",
+            "vendor/f",
+            "vendor/mine",
+            "vendor/only/mine",
+            "vendor/keep/extra",
+            "vendor/keep/f",
+            "vendor/keep/source-spelled",
+            "vendor/keep/target-spelled",
+            "vendor/keep/whole/f",
+            "vendor/keep/tmp/f",
+            "vendor/keep/tmp/gone",
+            "vendor/keep/tmp/mine",
+            "vendor/keep/tmp/back/extra",
+            "vendor/keep/tmp/back/f",
+        ],
+    );
+    let operation = sync_delete_operation(
+        &root,
+        &worktree,
+        &[
+            "vendor",
+            "!vendor/keep",
+            "vendor/keep/tmp",
+            "!vendor/keep/tmp/back",
+            "!vendor/keep/tmp/gone",
+            "/Vendor/Keep/source-spelled",
+            "/vendor/keep/target-spelled",
+        ],
+    );
+    let plan = plan(&root, &worktree, vec![operation.clone()]);
+
+    let group = plan_file_operation_group(&plan, &operation, FilePlanningOptions::default())
+        .expect("sync should plan");
+
+    let mut deletions = action_targets(&group.actions)
+        .into_iter()
+        .filter(|target| target.starts_with("delete "))
+        .collect::<Vec<_>>();
+    deletions.sort_unstable();
+    assert_eq!(
+        deletions,
+        [
+            "delete shared/Vendor/Keep/Tmp/Back/extra",
+            "delete shared/Vendor/Keep/extra",
+            "delete shared/Vendor/Keep/tmp/gone",
+            "delete shared/Vendor/Keep/whole",
+            "delete shared/extra",
+        ]
+    );
+}
+
+#[test]
+fn include_should_not_materialize_parents_of_paths_ignored_under_the_target_spelling() {
+    let (root, worktree) = temp_workspace("alias-include");
+    if !case_aliases(&worktree) {
+        return;
+    }
+    write_files(&root.join("shared"), &["Vendor/docs/guide.md"]);
+    write_files(&worktree.join("shared"), &["vendor/mine"]);
+    let operation = operation(
+        FileOperationKind::Copy,
+        &root,
+        &worktree,
+        "shared",
+        "shared",
+    )
+    .with_include(vec!["**/*.md".to_owned()])
+    // `docs` itself is not ignored, so only the scan for in-scope descendants
+    // keeps it from being created.
+    .with_ignore(vec![
+        "vendor".to_owned(),
+        "!vendor/docs".to_owned(),
+        "/vendor/docs/*".to_owned(),
+    ]);
+    let plan = plan(&root, &worktree, vec![operation.clone()]);
+
+    let group = plan_file_operation_group(&plan, &operation, FilePlanningOptions::default())
+        .expect("include copy should plan");
+
+    assert_eq!(action_targets(&group.actions), Vec::<String>::new());
+}
+
+#[test]
+fn ambiguous_target_alias_should_be_a_conflict() {
+    let (root, worktree) = temp_workspace("alias-ambiguous");
+    if !case_aliases(&worktree) {
+        return;
+    }
+    write_files(&root.join("shared"), &["conf/Local.env"]);
+    let target = worktree.join("shared/conf");
+    write_files(&target, &["local.env"]);
+    fs::hard_link(target.join("local.env"), target.join("other.env"))
+        .expect("hard link should be created");
+    let copy = operation(
+        FileOperationKind::Copy,
+        &root,
+        &worktree,
+        "shared",
+        "shared",
+    )
+    .with_ignore(vec!["unrelated".to_owned()]);
+
+    for operation in [
+        copy.clone(),
+        copy.with_include(vec!["**/Local.env".to_owned()]),
+        // Without ignore rules, only the search for target-only paths needs the
+        // name.
+        sync_delete_operation(&root, &worktree, &[]),
+    ] {
+        let plan = plan(&root, &worktree, vec![operation.clone()]);
+
+        let error = plan_file_operation_group(&plan, &operation, FilePlanningOptions::default())
+            .expect_err("ambiguous name should be rejected");
+
+        assert!(
+            matches!(
+                &error,
+                Error::FileOperationConflict { path, message, .. }
+                    if path == &target.join("Local.env")
+                        && message == "target name is ambiguous between several hard links"
+            ),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn symlinked_target_parent_should_be_a_conflict_without_lookups_below_it() {
+    let (root, worktree) = temp_workspace("symlink-loop-parent");
+    write_files(&root.join("shared"), &["vendor/nested/keep"]);
+    fs::create_dir(worktree.join("shared")).expect("target directory should be created");
+    // Looking up any name below a symlink to itself is an I/O error.
+    let looped = worktree.join("shared/vendor");
+    symlink_dir("vendor", &looped).expect("symlink should be created");
+    let operation = operation(
+        FileOperationKind::Copy,
+        &root,
+        &worktree,
+        "shared",
+        "shared",
+    )
+    .with_ignore(vec!["vendor".to_owned(), "!vendor/nested/keep".to_owned()]);
+    let plan = plan(&root, &worktree, vec![operation.clone()]);
+
+    let error = plan_file_operation_group(&plan, &operation, FilePlanningOptions::default())
+        .expect_err("symlinked target parent should be rejected");
+
+    assert!(
+        matches!(
+            &error,
+            Error::FileOperationConflict { path, message, .. }
+                if path == &looped && message == "target parent is a symlink"
+        ),
+        "{error:?}"
+    );
 }
