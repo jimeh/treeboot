@@ -913,16 +913,20 @@ fn ensure_target_parent_exists(
     path: &Path,
     worktree_path: &Path,
 ) -> Result<()> {
-    if let Some(anchor) = matching_target_anchor(path, worktree_path) {
-        ensure_target_ancestors(
-            operation,
-            target_parent(path, anchor.as_ref()),
-            anchor.as_ref(),
-            true,
-        )?;
-    }
+    let anchor = matching_target_anchor(path, worktree_path);
+    ensure_anchored_parent_exists(operation, path, anchor.as_deref())
+}
 
-    Ok(())
+/// Checks the ancestors of a target up to `anchor`. Without one, the target is
+/// outside the worktree on purpose.
+fn ensure_anchored_parent_exists(
+    operation: FileOperationKind,
+    path: &Path,
+    anchor: Option<&Path>,
+) -> Result<()> {
+    anchor.map_or(Ok(()), |anchor| {
+        ensure_target_ancestors(operation, target_parent(path, anchor), anchor, true)
+    })
 }
 
 fn remove_file(operation: FileOperationKind, path: &Path) -> Result<()> {

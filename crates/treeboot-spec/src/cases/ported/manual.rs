@@ -472,6 +472,14 @@ pub(crate) fn failed_copy_or_sync_should_not_leave_a_new_file() {
                     "{command} {target}, attempt {attempt}"
                 );
             }
+            // Its parent shows that the operation got as far as the file.
+            assert!(
+                repo.worktree_path()
+                    .join(target)
+                    .parent()
+                    .is_some_and(std::path::Path::is_dir),
+                "{command} {target}"
+            );
         }
     }
 }

@@ -1762,33 +1762,37 @@ non-directory after validation, that operation fails before mutating the target.
 
 ### Creating a file
 
-When `copy` or `sync` creates a regular file, it creates the target exclusively.
-An entry that appeared at the target after planning makes the operation fail and
-stays as it is.
+When `copy` or `sync` creates a regular file, it opens the final target path
+exclusively and writes to it directly, without a temporary entry. If an entry
+exists there by then, the operation fails and the entry stays as it is.
+Ownership, modified time, and permissions are set on the file that was opened,
+even if another entry takes its path in the meantime. That entry stays as it is,
+and the copy still succeeds unless something else fails.
 
 The content must never be readable more widely than the finished file. On
 platforms with Unix permissions, the permission bits of the new file allow only
 its owner to read or write it until the content, ownership, and modified time
 are in place. It gets its final permissions last. When permissions are ignored,
 the file has the platform's default mode for new files from the start, because
-that is also its final mode. This covers permission bits only, not access that
-the file inherits from an access control list of its directory.
+that is also its final mode. In that case the ownership must be set before any
+content is written. All this covers permission bits only, not access that the
+file inherits from an access control list of its directory.
 
-If the operation fails after it created the file, treeboot must delete the file
-again and report the original error. This includes failures to set the modified
-time, ownership, or permissions. A denied ownership change is only a
-[warning](#file-metadata-preservation), so it keeps the file. Directories and
-other entries that the operation already created, replaced, or deleted stay that
-way.
+If creating the file fails before it has its content, ownership, modified time,
+and permissions, treeboot must delete it again and report the original error. A
+denied ownership change is only a [warning](#file-metadata-preservation), so it
+keeps the file. A finished file stays if a later step of the operation fails. So
+do directories and other entries that the operation already created, replaced,
+or deleted.
 
 treeboot deletes only the file that it created, and only while the target's
-ancestors are still real directories. If the file was moved away or another
-entry took its place, treeboot leaves both alone and reports only the original
-error. If the check or the deletion fails, the error also says that the
-incomplete file could not be removed, why, and that it must be removed before
-trying again. treeboot cannot exclude another program that replaces the file
-between the check and the deletion. The entry that was put there can then be
-deleted.
+ancestors are still real directories. If the file was moved away, alone or with
+its directory, or another entry took its place, treeboot leaves all of them
+alone and reports only the original error. If the check or the deletion fails,
+the error also says that the incomplete file could not be removed, why, and that
+it must be removed before trying again. treeboot cannot exclude another program
+that replaces the file between the check and the deletion. The entry that was
+put there can then be deleted.
 
 If treeboot is interrupted, for example by a signal or a power loss, an
 incomplete file can stay at the target. On platforms with Unix permissions, its

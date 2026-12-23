@@ -6,7 +6,7 @@ use std::path::Path;
 
 use super::{
     SourceFile, TargetFile, apply_ownership, apply_times_and_permissions,
-    ensure_target_parent_exists, io_error,
+    ensure_anchored_parent_exists, io_error, matching_target_anchor,
 };
 use crate::file_actions::{MetadataPolicy, MetadataTarget};
 use crate::file_identity::{open_file_identity, path_identity};
@@ -43,13 +43,16 @@ fn create_and_fill<T>(
     worktree_path: &Path,
     fill: impl FnOnce(&File) -> Result<T>,
 ) -> Result<T> {
-    ensure_target_parent_exists(operation, target_path, worktree_path)?;
+    // Found only once, because without the worktree's path the target would look
+    // like one outside of it, whose ancestors are not checked.
+    let anchor = matching_target_anchor(target_path, worktree_path);
+    ensure_anchored_parent_exists(operation, target_path, anchor.as_deref())?;
     let file = options
         .open(target_path)
         .map_err(|source| io_error(operation, target_path, source))?;
 
     fill(&file).map_err(|error| {
-        match remove_created_file(operation, &file, target_path, worktree_path) {
+        match remove_created_file(operation, &file, target_path, anchor.as_deref()) {
             Ok(()) => error,
             Err(reason) => with_removal_failure(error, target_path, &reason.to_string()),
         }
@@ -62,10 +65,16 @@ fn remove_created_file(
     operation: FileOperationKind,
     file: &File,
     target_path: &Path,
-    worktree_path: &Path,
+    anchor: Option<&Path>,
 ) -> std::result::Result<(), Box<dyn std::error::Error>> {
     // A parent that became a link can lead out of the worktree.
-    ensure_target_parent_exists(operation, target_path, worktree_path)?;
+    match ensure_anchored_parent_exists(operation, target_path, anchor) {
+        // The file is gone from the target together with its parent.
+        Err(Error::FileOperationIo { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+            return Ok(());
+        }
+        checked => checked?,
+    }
     let created = open_file_identity(file, &file.metadata()?)?;
     let removed = fs::symlink_metadata(target_path)
         .and_then(|metadata| path_identity(target_path, &metadata))

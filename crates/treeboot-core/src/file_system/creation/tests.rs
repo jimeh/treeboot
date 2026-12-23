@@ -32,12 +32,21 @@ fn fill_errors(target_path: &Path) -> [(Error, String); 2] {
 
 /// Creates the target, writes to it, and then fails with `error`.
 fn fail_after_creation(fixture: &Fixture, error: Error, before_failing: impl FnOnce()) -> Error {
+    fail_in_worktree(fixture, &fixture.worktree(), error, before_failing)
+}
+
+fn fail_in_worktree(
+    fixture: &Fixture,
+    worktree_path: &Path,
+    error: Error,
+    before_failing: impl FnOnce(),
+) -> Error {
     let options = new_file_options(&fixture.source_metadata(), MetadataPolicy::default());
     create_and_fill(
         COPY,
         &options,
         &fixture.target(),
-        &fixture.worktree(),
+        worktree_path,
         |mut file| {
             file.write_all(b"partial").expect("file should be written");
             before_failing();
@@ -96,13 +105,7 @@ fn existing_entry_should_be_refused_and_kept() {
             None,
         );
 
-        match result {
-            Err(Error::FileOperationIo { path, source, .. }) => {
-                assert_eq!(path, fixture.target());
-                assert_eq!(source.kind(), io::ErrorKind::AlreadyExists, "{target:?}");
-            }
-            other => panic!("expected an I/O error, got {other:?}"),
-        }
+        assert_io_error(result, &fixture.target());
         assert_eq!(fixture.state(), before, "{target:?}");
         fixture.assert_linked_untouched();
     }
@@ -248,6 +251,37 @@ fn failed_removal_should_be_added_to_the_original_error() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn file_that_moved_with_its_parent_should_be_left_alone() {
+    for linked in [false, true] {
+        let fixture = Fixture::new(Target::Missing);
+        let moved = fixture.temp.path().join("moved");
+        let alias = fixture.temp.path().join("alias");
+        symlink_dir(fixture.worktree(), &alias).expect("alias should be created");
+        let (error, message) = fill_errors(&fixture.target()).into_iter().next().unwrap();
+
+        let error = fail_in_worktree(&fixture, &alias, error, || {
+            fs::rename(fixture.worktree(), &moved).expect("worktree should move");
+            if linked {
+                fs::remove_file(&alias).expect("alias should be removed");
+                symlink_dir(&moved, fixture.worktree()).expect("worktree should become a link");
+            }
+        });
+
+        let shown = error.to_string();
+        if linked {
+            assert!(shown.contains("target parent is a symlink"), "{shown}");
+        } else {
+            assert_eq!(shown, message);
+        }
+        assert_eq!(
+            fs::read_to_string(moved.join("target")).expect("file should be left"),
+            "partial"
+        );
+    }
+}
+
 #[test]
 fn new_file_should_get_content_times_and_read_only_state() {
     let modified = UNIX_EPOCH + Duration::from_secs(1_200_000_000);
@@ -276,6 +310,49 @@ fn new_file_should_get_content_times_and_read_only_state() {
         let metadata = fs::metadata(fixture.target()).expect("target should exist");
         assert_eq!(metadata.modified().ok(), Some(modified), "{target:?}");
         assert!(metadata.permissions().readonly(), "{target:?}");
+    }
+}
+
+/// Compression and sparseness are attributes too, but cannot be set like them.
+#[cfg(windows)]
+#[test]
+fn copy_should_accept_attributes_that_it_cannot_set() {
+    use std::os::windows::fs::MetadataExt;
+    use std::process::Command;
+
+    const HIDDEN: u32 = 0x2;
+    const SPARSE: u32 = 0x200;
+    const COMPRESSED: u32 = 0x800;
+
+    for target in [Target::Missing, Target::File] {
+        let fixture = Fixture::new(target);
+        let source_path = fixture.temp.path().join("source");
+        for command in [
+            &["fsutil", "sparse", "setflag"][..],
+            &["compact", "/c"],
+            &["attrib", "+h"],
+        ] {
+            let output = Command::new(command[0])
+                .args(&command[1..])
+                .arg(&source_path)
+                .output()
+                .expect("command should run");
+            assert!(output.status.success(), "{command:?}: {output:?}");
+        }
+        let source_metadata = fixture.source_metadata();
+        let expected = HIDDEN | SPARSE | COMPRESSED;
+        assert_eq!(source_metadata.file_attributes() & expected, expected);
+
+        fixture
+            .write(
+                source(|| Ok(0), source_metadata),
+                MetadataPolicy::default(),
+                None,
+            )
+            .expect("source should be copied");
+
+        let copied = fs::metadata(fixture.target()).expect("target should exist");
+        assert_ne!(copied.file_attributes() & HIDDEN, 0, "{target:?}");
     }
 }
 
