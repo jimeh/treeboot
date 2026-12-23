@@ -1785,15 +1785,18 @@ keeps the file. A finished file stays if a later step of the operation fails. So
 do directories and other entries that the operation already created, replaced,
 or deleted.
 
-treeboot deletes only the file that it created, and only while the target's
-ancestors are still real directories. If nothing is left at the target, or
-another entry took its place, treeboot leaves everything alone and reports only
-the original error. An ancestor that is now a symlink or another non-directory
-makes the check fail. If the check or the deletion fails, the error also says
-that the incomplete file could not be removed, why, and that it must be removed
-before trying again. treeboot cannot exclude another program that replaces the
-file between the check and the deletion. The entry that was put there can then
-be deleted.
+treeboot deletes only the file that it created. For a target inside the
+worktree, it first checks that the ancestors up to the worktree are still real
+directories. An ancestor that is now a symlink or another non-directory makes
+the check fail. Outside the worktree, which needs an
+[explicit option](#outside-worktree-targets-need-an-explicit-escape-hatch), an
+ancestor may be a symlink, so there is no such check. If nothing is left at the
+target, or another entry took its place, treeboot leaves everything alone and
+reports only the original error. If the check or the deletion fails, the error
+also says that the incomplete file could not be removed, why, and that it must
+be removed before trying again. treeboot cannot exclude another program that
+replaces the file between the check and the deletion. The entry that was put
+there can then be deleted.
 
 If treeboot is interrupted, for example by a signal or a power loss, an
 incomplete file can stay at the target. On platforms with Unix permissions, its

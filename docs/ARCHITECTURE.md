@@ -591,9 +591,10 @@ group; verbose mode reports the concrete action stream.
   target. It also has the step that fills a new file, for the target itself and
   for a staged replacement: ownership, content, times, and permissions, in that
   order and all through the open file. When that fails for a new target, it
-  re-checks the target's ancestors and compares the identity of the entry at the
-  target with the open file before it deletes the entry. This happens before
-  `with_writable_parent` restores the parent's permissions.
+  re-checks the ancestors of a target inside the worktree and compares the
+  identity of the entry at the target with the open file before it deletes the
+  entry. This happens before `with_writable_parent` restores the parent's
+  permissions.
 - `file_system/replacement.rs` replaces existing files and links for `copy`,
   `sync`, and `symlink`. It completes the new entry under an exclusively created
   random name in the target's directory, then renames it over the target. A drop
