@@ -758,7 +758,9 @@ pub(crate) fn copy_and_sync_should_handle_source_symlink_with_directory_suffix()
             format!("{absolute}/"),
             format!("{absolute}/."),
             format!("{absolute}/child/.."),
+            format!("{absolute}/missing/.."),
             "link/child/..".to_owned(),
+            "link/missing/..".to_owned(),
         ] {
             treeboot()
                 .args([command, &source, "--target", "link"])

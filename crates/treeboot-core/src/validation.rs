@@ -1213,14 +1213,17 @@ fn resolve_source(
     {
         entry_path = root_path.join(relative);
     }
-    // `alias/child/..` and an absolute `/repo/alias/.` can name the directory
-    // that `alias` leads to. Links in it still need the spelling `alias`.
-    if (source.file_name().is_none() || source.is_absolute())
-        && joined.is_dir()
-        && !joined.is_symlink()
+    // `alias/child/..` and an absolute `/repo/alias/.` name the directory that
+    // `alias` leads to, unless the platform drops the `.`, as Windows does.
+    // Links in the directory still need the spelling `alias`.
+    let has_suffix = source.components().as_path().as_os_str() != source.as_os_str();
+    if (source.file_name().is_none() || (source.is_absolute() && has_suffix))
         && entry_path.is_symlink()
     {
-        entry_path.push(".");
+        let directory = entry_path.join(".");
+        if directory.is_dir() && !directory.is_symlink() {
+            entry_path = directory;
+        }
     }
 
     Ok((source_path, entry_path))

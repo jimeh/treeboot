@@ -1732,8 +1732,8 @@ operation, and validate, filter, and read the entry found there. The entry is a
 symlink only when the last component of the source names one, and that symlink
 is not followed; see
 [Symlinks inside copy and sync](#symlinks-inside-copy-and-sync). On Unix, a
-source that ends in `..` is a directory. On Windows, `link/child/..` is `link`,
-which can be a symlink.
+source that ends in `..` is a directory, also when the name before `..` does not
+exist. On Windows, `link/child/..` is `link`, which can be a symlink.
 
 After a symlink to a directory, a relative source ignores a trailing separator
 or `.`, so `link/` and `link/.` name the symlink. In an absolute source these

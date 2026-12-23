@@ -348,25 +348,6 @@ fn a_file_source_that_is_named_like_a_directory_should_be_refused() {
 }
 
 #[test]
-fn a_source_that_ends_in_a_parent_component_should_be_what_the_platform_opens() {
-    let fixture = Fixture::new();
-    let absolute = fixture.path("root").join("alias/child/..");
-    let absolute = absolute.to_str().expect("path should be UTF-8");
-
-    for (source, target) in [("alias/child/..", "relative"), (absolute, "absolute")] {
-        let target = fixture.copy(source, target);
-
-        // Windows removes `child/..` and opens the link `alias`.
-        assert_eq!(target.is_symlink(), cfg!(windows));
-        if cfg!(windows) {
-            continue;
-        }
-        assert_eq!(read(target.join("file")), "root/other/sub/file");
-        assert_eq!(read(target.join("child/file")), "root/other/sub/child/file");
-    }
-}
-
-#[test]
 fn an_allowed_outside_source_should_be_copied_under_every_spelling() {
     let fixture = Fixture::new();
     fixture.link_dir("../ext", "root/out");
@@ -387,23 +368,43 @@ fn an_allowed_outside_source_should_be_copied_under_every_spelling() {
 }
 
 #[test]
-fn an_absolute_source_should_name_the_entry_that_the_platform_opens() {
+fn the_end_of_a_source_should_decide_between_a_link_and_its_directory() {
     let fixture = Fixture::new();
     let root = fixture.path("root");
+    fixture.link_file("file", "root/other/sub/ref");
+    fs::create_dir_all(fixture.path("worktree/other/sub")).expect("directory should be created");
+    fs::write(fixture.path("worktree/other/sub/file"), "unrelated")
+        .expect("file should be written");
 
-    for (suffix, target) in [("", "link"), ("/", "slash"), ("/.", "dot")] {
-        let source = PathBuf::from(format!("{}{suffix}", root.join("alias").display()));
-        let context = fixture.context("root");
-        let operation = FileOperation::copy(&context, &source, target, span())
-            .expect("operation should normalize");
-        execute(&plan(&context, operation, false).expect("plan should build"))
-            .expect("copy should succeed");
+    // Whether a relative and an absolute source name the directory on Unix.
+    // Windows drops everything after `alias`.
+    for (source, relative, absolute) in [
+        ("alias", false, false),
+        ("alias/", false, true),
+        ("alias/.", false, true),
+        ("alias/child/..", true, true),
+        ("alias/missing/..", true, true),
+        ("missing/../alias", false, false),
+        ("missing/../alias/", false, true),
+        ("missing/../alias/.", false, true),
+    ] {
+        let spelled = format!("{}{MAIN_SEPARATOR_STR}{source}", root.display());
+        for (source, is_directory) in [(source, relative), (&spelled, absolute)] {
+            let copied = fixture.copy(source, "alias");
 
-        let copied = fixture.path("worktree").join(target);
-        assert_eq!(copied.is_symlink(), source.is_symlink(), "{suffix}");
-        if !source.is_symlink() {
-            assert_eq!(read(copied.join("file")), "root/other/sub/file");
-            assert_eq!(read(copied.join("child/file")), "root/other/sub/child/file");
+            assert_eq!(
+                copied.is_symlink(),
+                cfg!(windows) || !is_directory,
+                "{source}"
+            );
+            if copied.is_symlink() {
+                remove_link(&copied);
+                continue;
+            }
+            assert_eq!(read(copied.join("ref")), "root/other/sub/file", "{source}");
+            let text = fs::read_link(copied.join("ref")).expect("link should be recreated");
+            assert_eq!(text.as_os_str(), "file", "{source}");
+            fs::remove_dir_all(copied).expect("target should be removed");
         }
     }
 }
