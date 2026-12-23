@@ -145,6 +145,12 @@ const SITUATIONS: &[Situation] = &[
             })
         })
     }),
+    link_situation("source link that passes a link", (1, 1), |facts| {
+        facts.result().is_some()
+            && facts.pairs.iter().any(|(path, source, _)| {
+                facts.is_applied(path) && *source == Some(Node::Link(Referent::DirectoryPastLink))
+            })
+    }),
     link_situation("only a dangling source link fails", (1, 1), |facts| {
         facts.fails_only_for_source_link(Referent::Missing)
     }),

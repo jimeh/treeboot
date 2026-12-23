@@ -13,7 +13,7 @@ fn symlink(source: impl AsRef<Path>, target: impl AsRef<Path>) {
 }
 
 #[test]
-fn recursive_diagnostic_uses_normalized_symlinked_directory_source() {
+fn recursive_diagnostic_uses_declared_path_through_symlinked_parent() {
     let repo = git_worktree();
     std::fs::create_dir_all(repo.root_path().join("actual/nested"))
         .expect("source directory should be created");
@@ -21,11 +21,11 @@ fn recursive_diagnostic_uses_normalized_symlinked_directory_source() {
     symlink("actual", repo.root_path().join("alias"));
 
     treeboot()
-        .args(["copy", "alias"])
+        .args(["copy", "alias/nested"])
         .current_dir(repo.worktree_path())
         .assert()
         .code(1)
         .stderr(predicate::str::contains("invalid copy file operation"))
-        .stderr(predicate::str::contains("actual/nested/dangling"))
-        .stderr(predicate::str::contains("alias/nested/dangling").not());
+        .stderr(predicate::str::contains("alias/nested/dangling"))
+        .stderr(predicate::str::contains("actual/nested/dangling").not());
 }

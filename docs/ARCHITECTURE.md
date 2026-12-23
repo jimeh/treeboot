@@ -526,6 +526,15 @@ group; verbose mode reports the concrete action stream.
 ### Planning inside `file_planning.rs`
 
 - Skips optional missing sources before filesystem traversal.
+- Reads `copy` and `sync` sources from the entry path that `validation.rs`
+  resolved and validated. `validation.rs` derives it from the declared source
+  text and does not use `FileOperation::source_path` for these operations. The
+  entry path keeps the context's root spelling and does not follow a source that
+  is a link.
+- Resolves `..` after a link through `paths::follow_links_before_parents`, for
+  the declared source and for the text of preserved links. It asks the file
+  system whether the lexical path leads to the same place, so no code depends on
+  the platform's rule.
 - Plans copy and sync through shared tree traversal.
 - Applies include and ignore gates independently during traversal: non-included
   files are skipped, and non-included directories only receive target actions

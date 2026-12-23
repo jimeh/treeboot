@@ -1,0 +1,358 @@
+//! Copies and syncs sources that are reached through symlinks, with `..` after
+//! them.
+//!
+//! On Unix, `..` applies after a symlink before it is followed. On Windows, it
+//! is removed from the text first. Most tests ask the file system where a path
+//! leads instead of repeating that rule.
+
+use std::fs;
+use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
+
+use tempfile::TempDir;
+use treeboot_core::{
+    ActionPlan, ActionPlanOptions, Environment, ExecuteOptions, Executor, FileOperation,
+    ManualFileOperationOptions, OutputEvent, PlanOrigin, Reporter, SourceSpan, Worktree,
+};
+
+struct Discard;
+
+impl Reporter for Discard {
+    fn report(&mut self, _: OutputEvent) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A root whose `alias` leads to `other/sub`. Every path that `..` can lead to
+/// after it holds its own location as content, on both ways to read `..`.
+struct Fixture {
+    temp: TempDir,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let fixture = Self {
+            temp: TempDir::new().expect("tempdir should be created"),
+        };
+        for file in [
+            "root/data",
+            "root/tree/file",
+            "root/dir/file",
+            "root/src/dir/file",
+            "root/other/data",
+            "root/other/tree/file",
+            "root/other/dir/file",
+            "root/other/sub/file",
+            "root/other/sub/child/file",
+            "ext/file",
+        ] {
+            let path = fixture.path(file);
+            fs::create_dir_all(path.parent().expect("file should have a parent"))
+                .expect("directory should be created");
+            fs::write(path, file).expect("file should be written");
+        }
+        fs::create_dir(fixture.path("worktree")).expect("worktree should be created");
+        fixture.link_dir("other/sub", "root/alias");
+        fixture
+    }
+
+    fn path(&self, path: &str) -> PathBuf {
+        self.temp.path().join(path)
+    }
+
+    fn link_dir(&self, text: impl AsRef<Path>, link: &str) {
+        symlink(&native(text), &self.path(link), true);
+    }
+
+    fn link_file(&self, text: impl AsRef<Path>, link: &str) {
+        symlink(&native(text), &self.path(link), false);
+    }
+
+    fn context(&self, root: &str) -> Worktree {
+        Worktree::from_parts(
+            self.path(root),
+            self.path("worktree"),
+            "main".to_owned(),
+            Environment::default(),
+        )
+    }
+
+    /// Copies `source` to `target` and returns the target's path.
+    fn copy(&self, source: &str, target: &str) -> PathBuf {
+        let context = self.context("root");
+        let operation = FileOperation::copy(&context, source, target, span())
+            .expect("operation should normalize");
+        execute(&plan(&context, operation, false).expect("plan should build"))
+            .expect("copy should succeed");
+        self.path("worktree").join(target)
+    }
+
+    fn copied_link(&self, source: &str, target: &str) -> PathBuf {
+        fs::read_link(self.copy(source, target)).expect("target should be a link")
+    }
+}
+
+/// Windows does not resolve a link whose text has forward slashes.
+fn native(path: impl AsRef<Path>) -> PathBuf {
+    let path = path.as_ref().to_str().expect("path should be UTF-8");
+    path.replace('/', MAIN_SEPARATOR_STR).into()
+}
+
+#[cfg(unix)]
+fn symlink(text: &Path, link: &Path, _directory: bool) {
+    std::os::unix::fs::symlink(text, link).expect("link should be created");
+}
+
+#[cfg(windows)]
+fn symlink(text: &Path, link: &Path, directory: bool) {
+    if directory {
+        std::os::windows::fs::symlink_dir(text, link)
+    } else {
+        std::os::windows::fs::symlink_file(text, link)
+    }
+    .expect("link should be created");
+}
+
+fn remove_link(link: &Path) {
+    if cfg!(windows) {
+        fs::remove_dir(link)
+    } else {
+        fs::remove_file(link)
+    }
+    .expect("link should be removed");
+}
+
+const fn span() -> SourceSpan {
+    SourceSpan::new(0, 0, 1, 1)
+}
+
+fn plan(
+    context: &Worktree,
+    operation: FileOperation,
+    allow_outside: bool,
+) -> treeboot_core::Result<ActionPlan> {
+    let origin = PlanOrigin::Manual {
+        operation: operation.operation,
+    };
+    let options = ActionPlanOptions {
+        dangerously_allow_sources_outside_root: allow_outside,
+        ..ActionPlanOptions::default()
+    };
+    ActionPlan::from_file_operations(context, origin, &[operation], options)
+}
+
+fn execute(plan: &ActionPlan) -> treeboot_core::Result<()> {
+    Executor::new(ExecuteOptions::default())
+        .execute(plan, &mut Discard)
+        .map(drop)
+}
+
+fn manual_operation(
+    context: &Worktree,
+    options: ManualFileOperationOptions,
+    target: &str,
+) -> treeboot_core::Result<FileOperation> {
+    let options = ManualFileOperationOptions {
+        target: Some(target.into()),
+        ..options
+    };
+    FileOperation::from_manual_options(context, options).map(|mut operations| operations.remove(0))
+}
+
+/// Reads a file, or `file` in a directory.
+fn content(path: &Path) -> String {
+    if path.is_dir() {
+        read(path.join("file"))
+    } else {
+        read(path)
+    }
+}
+
+fn read(path: impl AsRef<Path>) -> String {
+    let path = path.as_ref();
+    fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+#[test]
+fn copy_and_sync_should_use_the_source_that_the_platform_opens() {
+    type Constructor =
+        fn(&Worktree, &str, &str, SourceSpan) -> treeboot_core::Result<FileOperation>;
+    type Options = fn(Vec<PathBuf>) -> ManualFileOperationOptions;
+    let commands: [(Constructor, Options); 2] = [
+        (
+            |context, source, target, span| FileOperation::copy(context, source, target, span),
+            ManualFileOperationOptions::copy,
+        ),
+        (
+            |context, source, target, span| FileOperation::sync(context, source, target, span),
+            ManualFileOperationOptions::sync,
+        ),
+    ];
+
+    for (constructor, options) in commands {
+        for source in ["alias/../data", "alias/../tree"] {
+            let fixture = Fixture::new();
+            let context = fixture.context("root");
+            let config = constructor(&context, source, "config", span())
+                .expect("operation should normalize");
+            let manual = manual_operation(&context, options(vec![source.into()]), "manual")
+                .expect("operation should normalize");
+            let opened = content(&context.root_path.join(source));
+            assert_eq!(opened.starts_with("root/other/"), cfg!(unix), "{opened}");
+
+            for (operation, target) in [(config, "config"), (manual, "manual")] {
+                execute(&plan(&context, operation, false).expect("plan should build"))
+                    .expect("operation should succeed");
+                assert_eq!(
+                    content(&context.worktree_path.join(target)),
+                    opened,
+                    "{source}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn link_text_should_apply_to_the_real_directory_of_the_link() {
+    let fixture = Fixture::new();
+    fixture.link_file("../data", "root/other/sub/up");
+
+    // This holds on every platform, unlike for `alias/../data` itself.
+    assert_eq!(read(fixture.path("root/alias/up")), "root/other/data");
+    assert_eq!(fixture.copied_link("alias/up", "up"), native("other/data"));
+    assert_eq!(
+        fixture.copied_link("alias/up", "alias/up"),
+        native("../other/data")
+    );
+}
+
+#[test]
+fn link_text_should_stay_when_no_link_precedes_a_parent_component() {
+    let fixture = Fixture::new();
+    fixture.link_file("file", "root/other/sub/name");
+
+    assert_eq!(
+        fixture.copied_link("alias/name", "alias/name").as_os_str(),
+        "file"
+    );
+    if cfg!(unix) {
+        fixture.link_dir(".", "root/other/sub/here");
+        assert_eq!(
+            fixture.copied_link("alias/here", "alias/here").as_os_str(),
+            "."
+        );
+    }
+}
+
+#[test]
+fn links_into_the_root_should_be_mapped_under_every_spelling() {
+    let fixture = Fixture::new();
+    fixture.link_dir("root", "root-alias");
+    fixture.link_dir("root/other", "other-alias");
+    for (link, text) in [
+        ("whole", "root-alias/other/dir"),
+        ("part", "other-alias/dir"),
+        ("inner", "root-alias/alias/child"),
+    ] {
+        fixture.link_dir(fixture.path(text), &format!("root/src/{link}"));
+    }
+
+    assert_eq!(
+        fixture.copied_link("src/whole", "deep/whole"),
+        native("../other/dir")
+    );
+    assert_eq!(
+        fixture.copied_link("src/part", "deep/part"),
+        native("../other/dir")
+    );
+    // A link inside the root keeps its name.
+    assert_eq!(
+        fixture.copied_link("src/inner", "deep/inner"),
+        native("../alias/child")
+    );
+}
+
+#[test]
+fn plan_should_resolve_the_source_again() {
+    let fixture = Fixture::new();
+    let context = fixture.context("root");
+    let operation = FileOperation::copy(&context, "alias/file", "out", span())
+        .expect("operation should normalize");
+    remove_link(&fixture.path("root/alias"));
+    fixture.link_dir("../ext", "root/alias");
+
+    let error = plan(&context, operation, false)
+        .expect_err("a source that now leads out of the root should be refused");
+
+    assert!(
+        error.to_string().contains("source resolves outside root"),
+        "unexpected error: {error}"
+    );
+}
+
+#[test]
+fn copy_should_not_follow_a_parent_link_that_changed_after_planning() {
+    let fixture = Fixture::new();
+    let context = fixture.context("root");
+    let operation = FileOperation::copy(&context, "alias/../data", "out", span())
+        .expect("operation should normalize");
+    let planned = plan(&context, operation, false).expect("plan should build");
+    let opened = read(context.root_path.join("alias/../data"));
+    remove_link(&fixture.path("root/alias"));
+    fixture.link_dir("src/dir", "root/alias");
+    fs::write(fixture.path("root/src/data"), "changed").expect("file should be written");
+
+    execute(&planned).expect("copy should succeed");
+
+    assert_eq!(read(fixture.path("worktree/out")), opened);
+}
+
+#[test]
+fn a_file_source_that_is_named_like_a_directory_should_be_refused() {
+    let fixture = Fixture::new();
+    let context = fixture.context("root");
+
+    for source in ["data/", "data/."] {
+        let options = ManualFileOperationOptions::copy(vec![source.into()]);
+        let planned = manual_operation(&context, options, "out")
+            .and_then(|operation| plan(&context, operation, false));
+
+        // Windows removes the `.` and opens the file.
+        let opens = fs::metadata(context.root_path.join(source)).is_ok();
+        assert!(!opens || cfg!(windows), "{source} should not open");
+        assert_eq!(planned.is_ok(), opens, "{source}");
+    }
+}
+
+#[test]
+fn a_source_that_ends_in_a_parent_component_should_be_copied_as_a_directory() {
+    let fixture = Fixture::new();
+
+    let target = fixture.copy("alias/child/..", "out");
+
+    assert!(
+        fs::symlink_metadata(&target)
+            .expect("target should exist")
+            .is_dir()
+    );
+    assert_eq!(read(target.join("file")), "root/other/sub/file");
+    assert_eq!(read(target.join("child/file")), "root/other/sub/child/file");
+}
+
+#[test]
+fn an_allowed_outside_source_should_be_copied_under_every_spelling() {
+    let fixture = Fixture::new();
+    let context = fixture.context("root");
+    let relative = PathBuf::from("../ext/file");
+
+    for (source, target) in [
+        (context.root_path.join(&relative), "absolute"),
+        (relative, "relative"),
+    ] {
+        let operation = FileOperation::copy(&context, &source, target, span())
+            .expect("operation should normalize");
+        execute(&plan(&context, operation, true).expect("plan should build"))
+            .unwrap_or_else(|error| panic!("{}: {error}", source.display()));
+        assert_eq!(read(context.worktree_path.join(target)), "ext/file");
+    }
+}

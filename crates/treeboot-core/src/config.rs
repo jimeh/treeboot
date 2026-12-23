@@ -314,6 +314,9 @@ pub struct FileOperation {
     /// Declared target path.
     pub target: PathBuf,
     /// Source path resolved from the root checkout.
+    ///
+    /// Planning a `copy` or `sync` resolves [`Self::source`] again instead of
+    /// using this path.
     pub source_path: PathBuf,
     /// Target path resolved from the current worktree.
     pub target_path: PathBuf,

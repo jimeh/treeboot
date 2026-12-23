@@ -1245,6 +1245,93 @@ pub(crate) fn run_should_reject_source_symlink_to_file_with_trailing_separator()
     }
 }
 
+/// `alias/..` is `other` on Unix, and the root on Windows.
+pub(crate) fn run_should_use_the_source_that_check_validates() {
+    let repo = git_worktree();
+    let outside = tempfile::NamedTempFile::new().expect("outside file should be created");
+    write_tree(
+        repo.root_path(),
+        &[
+            ("other/sub/", ""),
+            ("other/data", "followed\n"),
+            ("other/tree/file", "followed\n"),
+            ("data", "textual\n"),
+            ("tree/file", "textual\n"),
+        ],
+    );
+    symlink_dir(display_path("other/sub"), repo.root_path().join("alias"));
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        r#"
+copy = [
+  { source = "alias/../data", target = "copied/file" },
+  { source = "alias/../tree", target = "copied/tree" },
+]
+sync = [
+  { source = "alias/../data", target = "synced/file" },
+  { source = "alias/../tree", target = "synced/tree" },
+]
+"#,
+    );
+    let (used, unused, content) = if cfg!(windows) {
+        ("tree", "other/tree", "textual\n")
+    } else {
+        ("other/tree", "tree", "followed\n")
+    };
+
+    // An unsafe symlink shows which directory is validated.
+    let unsafe_link = |directory| repo.root_path().join(directory).join("unsafe");
+    symlink_file(outside.path(), unsafe_link(used));
+    for command in ["check", "plan", "run"] {
+        treeboot()
+            .arg(command)
+            .current_dir(repo.worktree_path())
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("unsafe"));
+        assert!(!repo.worktree_path().join("copied").exists());
+    }
+    std::fs::remove_file(unsafe_link(used)).expect("link should be removed");
+    symlink_file(outside.path(), unsafe_link(unused));
+    for command in ["check", "plan", "run"] {
+        treeboot()
+            .arg(command)
+            .current_dir(repo.worktree_path())
+            .assert()
+            .success();
+    }
+
+    for target in ["copied", "synced"] {
+        assert_tree(
+            &repo.worktree_path().join(target),
+            &[("file", content), ("tree/", ""), ("tree/file", content)],
+        );
+    }
+}
+
+/// Allowing outside sources does not make a symlink out of the root safe.
+pub(crate) fn check_and_run_should_reject_source_symlink_out_of_root() {
+    let repo = git_worktree();
+    let outside = tempfile::NamedTempFile::new().expect("outside file should be created");
+    symlink_file(outside.path(), repo.root_path().join("outside"));
+
+    for operation in ["copy", "sync"] {
+        write_file(
+            &repo.worktree_path().join(".treeboot.toml"),
+            &format!("dangerously_allow_sources_outside_root = true\n{operation} = [\"outside\"]"),
+        );
+        for command in ["check", "plan", "run"] {
+            treeboot()
+                .arg(command)
+                .current_dir(repo.worktree_path())
+                .assert()
+                .code(1)
+                .stderr(predicate::str::contains("outside"));
+            assert!(!repo.worktree_path().join("outside").exists());
+        }
+    }
+}
+
 pub(crate) fn run_unsafe_source_symlink_should_exit_with_config_error() {
     let repo = git_worktree();
     let config = repo.worktree_path().join(".treeboot.toml");

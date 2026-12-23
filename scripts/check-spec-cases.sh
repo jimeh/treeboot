@@ -54,7 +54,7 @@ manual.dynamic_completion_should_use_root_equals_option_for_sources
 manual.dynamic_completion_should_use_root_option_for_sources
 schema.schema_should_describe_both_teardown_command_forms
 schema.schema_should_describe_worktree_identity_settings
-spec_closure.recursive_diagnostic_uses_normalized_symlinked_directory_source
+spec_closure.recursive_diagnostic_uses_declared_path_through_symlinked_parent
 EOF
 sort -u "${reference_tests_raw}" >"${reference_tests}"
 
@@ -92,8 +92,8 @@ if ! diff -u "${expected_tests}" "${source_tests}"; then
   exit 1
 fi
 
-if [[ "$(wc -l <"${registry_tests}")" -ne 387 ]]; then
-  printf 'treeboot spec cases: expected 387 unique generated registry source keys\n' >&2
+if [[ "$(wc -l <"${registry_tests}")" -ne 394 ]]; then
+  printf 'treeboot spec cases: expected 394 unique generated registry source keys\n' >&2
   printf 'found %s unique keys\n' "$(wc -l <"${registry_tests}")" >&2
   exit 1
 fi
@@ -135,4 +135,4 @@ if [[ "$(wc -l <"${closure_cases}")" -ne 20 ]] ||
   exit 1
 fi
 
-printf 'treeboot spec cases: 387 audited cases, 20 closure cases, 18 reference-only tests, full conformance drivers present\n'
+printf 'treeboot spec cases: 394 audited cases, 20 closure cases, 18 reference-only tests, full conformance drivers present\n'
