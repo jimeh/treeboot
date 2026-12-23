@@ -1740,7 +1740,9 @@ or `.`, so `link/` and `link/.` name the symlink. In an absolute source these
 mean what they mean to the platform. On Unix, `/repo/link/.` is the directory
 that `link` leads to, and `copy` copies that directory. After a file, or a
 symlink to one, such a suffix is an error where the platform cannot open the
-path.
+path. The same holds for an absolute source from which a missing component was
+removed, such as `/repo/missing/../file/.`. A relative source ignores the suffix
+in that case.
 
 On Windows, normalized paths must be emitted in ordinary tool-friendly form when
 the platform returns an extended-length path during canonicalization. Fully
@@ -2536,10 +2538,13 @@ symlink. `..` in the text means the same as in a
 
 To find the root-relative path of a target, treeboot joins the directory of the
 source symlink, spelled as in the source path, with the target text and removes
-`..` lexically. Other symlinks inside the root therefore keep their names in the
-result. When this gives another location than the one the target text leads to,
-treeboot instead uses the real path of the directory that the text leads to,
-followed by the last name in the text, if the text ends in one.
+`..` lexically. When removing `..` from the source path gives another location
+than the source, that spelling uses the real path of the source's parent
+directory, followed by the last name of the source. Other symlinks inside the
+root therefore keep their names in the result. When this gives another location
+than the one the target text leads to, treeboot instead uses the real path of
+the directory that the text leads to, followed by the last name in the text, if
+the text ends in one.
 
 For example, the source symlink `src/link` has the text `detour/../dir`, and
 `src/detour` is a symlink to `other/sub`. On Unix, `src/link` leads to

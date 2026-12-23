@@ -753,6 +753,18 @@ pub(crate) fn copy_and_sync_should_handle_source_symlink_with_directory_suffix()
             );
         }
 
+        for source in ["shared/file/.", "missing/../shared/file/."] {
+            let source = repo.root_path().join(source);
+            treeboot()
+                .arg(command)
+                .arg(&source)
+                .args(["--target", "file"])
+                .current_dir(repo.worktree_path())
+                .assert()
+                .failure();
+            assert!(!repo.worktree_path().join("file").exists());
+        }
+
         // A link in the directory leads to the copy next to it.
         for source in [
             format!("{absolute}/"),

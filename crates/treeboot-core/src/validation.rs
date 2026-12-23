@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use std::fmt;
 
@@ -1217,12 +1217,16 @@ fn resolve_source(
     // `alias` leads to, unless the platform drops the `.`, as Windows does.
     // Links in the directory still need the spelling `alias`.
     let has_suffix = source.components().as_path().as_os_str() != source.as_os_str();
-    if (source.file_name().is_none() || (source.is_absolute() && has_suffix))
-        && entry_path.is_symlink()
-    {
+    let names_directory = source.components().next_back() == Some(Component::ParentDir)
+        || (source.is_absolute() && has_suffix);
+    if names_directory && (entry_path.is_symlink() || !entry_path.is_dir()) {
         let directory = entry_path.join(".");
-        if directory.is_dir() && !directory.is_symlink() {
-            entry_path = directory;
+        match std::fs::symlink_metadata(&directory) {
+            Ok(metadata) if metadata.is_dir() => entry_path = directory,
+            Ok(_) => {}
+            // A missing source or a dangling link is reported later.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
         }
     }
 

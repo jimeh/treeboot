@@ -345,6 +345,66 @@ fn a_file_source_that_is_named_like_a_directory_should_be_refused() {
         assert!(!opens || cfg!(windows), "{source} should not open");
         assert_eq!(planned.is_ok(), opens, "{source}");
     }
+
+    // The missing name must not hide what follows the file.
+    let root = context.root_path.display();
+    for source in [
+        "data/.",
+        "data/child/..",
+        "data-link/.",
+        "data-link/child/..",
+    ] {
+        let source = format!("{root}{MAIN_SEPARATOR_STR}missing/../{source}");
+        let operation = FileOperation::copy(&context, &source, "out", span())
+            .expect("operation should normalize");
+
+        assert_eq!(
+            plan(&context, operation, false).is_ok(),
+            cfg!(windows),
+            "{source}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_directory_that_cannot_be_searched_should_not_replace_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    let context = fixture.context("root");
+    let directory = fixture.path("root/other/sub");
+    let set_mode = |mode| {
+        fs::set_permissions(&directory, fs::Permissions::from_mode(mode))
+            .expect("mode should change");
+    };
+    set_mode(0o600);
+    let searchable = directory.join("file").exists();
+    let planned = ["alias/", "alias/."].map(|source| {
+        let source = format!("{}/{source}", context.root_path.display());
+        FileOperation::copy(&context, source, "out", span())
+            .and_then(|operation| plan(&context, operation, false))
+    });
+    set_mode(0o700);
+
+    // The superuser can search it.
+    for planned in planned {
+        assert_eq!(planned.is_ok(), searchable);
+    }
+}
+
+#[test]
+fn the_root_itself_should_stay_a_link_when_its_path_is_one() {
+    let fixture = Fixture::new();
+    fixture.link_dir("root", "root-alias");
+    let context = fixture.context("root-alias");
+    let operation =
+        FileOperation::copy(&context, ".", "out", span()).expect("operation should normalize");
+
+    execute(&plan(&context, operation, false).expect("plan should build"))
+        .expect("copy should succeed");
+
+    assert!(fixture.path("worktree/out").is_symlink());
 }
 
 #[test]
