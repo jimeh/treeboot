@@ -208,6 +208,7 @@ mise run lint:markdown
 mise run test
 mise run test:core
 mise run test:git-parity
+mise run test:properties
 mise run test:cli
 mise run test:spec
 mise run test:conformance

@@ -29,10 +29,10 @@ dependencies for small wrappers around the standard library.
   patterns only; do not load ambient `.gitignore`, `.ignore`, `.rgignore`, Git
   exclude, or global ignore files for treeboot file operations.
 - `winapi-util` belongs in `treeboot-core`, on Windows only, to read a file's
-  volume serial number and file index. `target_names.rs` needs that identity to
-  find the real name of a target entry, the standard library's accessors are
-  unstable, and the workspace forbids `unsafe`. `ignore` already pulls the crate
-  in on Windows.
+  volume serial number and file index. `file_identity.rs` needs them to tell
+  file system entries apart, the standard library's accessors are unstable, and
+  the workspace forbids `unsafe`. `ignore` already pulls the crate in on
+  Windows.
 - `serde_json` belongs in the `treeboot` CLI crate for
   `treeboot config --format json` and other JSON report rendering.
 - `yaml_serde` belongs in the `treeboot` CLI crate for YAML report rendering. It
@@ -40,6 +40,11 @@ dependencies for small wrappers around the standard library.
 - `schemars` and `serde_json` are dev-dependencies in `treeboot-core` for the
   JSON Schema generator example.
 - `assert_cmd`, `predicates`, and `tempfile` support CLI integration tests.
+- `proptest` is a dev-dependency in `treeboot-core` for the file operation
+  property tests. It generates random file trees and shrinks a failing case to a
+  small one. Only its `std` feature is enabled, which seeds random runs, reads
+  the `PROPTEST_*` variables, and catches panics. Its default features would add
+  process forking and timeouts that the tests do not use.
 - `nix` gives `treeboot-spec`'s local runner a safe Unix process-group signal
   API, so invocation timeouts terminate descendants without calling an external
   `kill` executable.
