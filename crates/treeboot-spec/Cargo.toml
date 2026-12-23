@@ -1,6 +1,6 @@
 [package]
 name = "treeboot-spec"
-version = "0.17.1"
+version = "0.17.2"
 description = "Executable language-agnostic conformance specification for Treeboot."
 edition.workspace = true
 rust-version.workspace = true

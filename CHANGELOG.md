@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.17.2](https://github.com/jimeh/treeboot/compare/v0.17.1...v0.17.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* keep the existing file when a `copy`, `sync`, or `symlink` that replaces it fails partway ([#184](https://github.com/jimeh/treeboot/issues/184)) ([8b0977d](https://github.com/jimeh/treeboot/commit/8b0977d3e4a4d4e571634b4cb06a204a75ee7934))
+* point copied links at the matching worktree path when `copy` or `sync` reaches them, or their target, through another symlink ([#191](https://github.com/jimeh/treeboot/issues/191)) ([d2594f3](https://github.com/jimeh/treeboot/commit/d2594f356575307462c0e18394ed403267c54953))
+* refuse a `sync` source such as `missing/../link/dir` that leads outside the root, instead of emptying the target with `--delete` ([#191](https://github.com/jimeh/treeboot/issues/191)) ([d2594f3](https://github.com/jimeh/treeboot/commit/d2594f356575307462c0e18394ed403267c54953))
+* refuse a source link to a file with a trailing slash in `copy` and `sync` on macOS ([#186](https://github.com/jimeh/treeboot/issues/186)) ([5becd00](https://github.com/jimeh/treeboot/commit/5becd008181863d79c1591e13de661bf895266af))
+* refuse a trailing slash after a file in a `symlink` source or a command's `cwd` on macOS ([#186](https://github.com/jimeh/treeboot/issues/186)) ([5becd00](https://github.com/jimeh/treeboot/commit/5becd008181863d79c1591e13de661bf895266af))
+* remove a new file when `copy` or `sync` fails partway, and keep it private while it is written ([#188](https://github.com/jimeh/treeboot/issues/188)) ([36656a7](https://github.com/jimeh/treeboot/commit/36656a7f768487c00143bf0a9b7a2a89df1589f0))
+* use the right source in `copy` and `sync` when a path has `..` after a symlink ([#191](https://github.com/jimeh/treeboot/issues/191)) ([d2594f3](https://github.com/jimeh/treeboot/commit/d2594f356575307462c0e18394ed403267c54953))
+
 ## [0.17.1](https://github.com/jimeh/treeboot/compare/v0.17.0...v0.17.1) (2026-12-22)
 
 
