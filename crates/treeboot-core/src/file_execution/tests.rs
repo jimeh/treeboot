@@ -9,6 +9,8 @@ use crate::file_actions::{
     FileAction, MetadataPolicy, MetadataTarget, PlannedFileOperationActions,
 };
 use crate::test_support::symlink_dir;
+#[cfg(unix)]
+use crate::test_support::{FOREIGN_FILE, foreign_owner_error};
 use crate::{ActionPlan, FileOperationKind, OutputEvent, PlanOrigin, Reporter, Worktree};
 
 #[derive(Default)]
@@ -508,7 +510,7 @@ fn replacement_should_restore_a_read_only_parent() {
     }
 }
 
-/// Fails for ownership warnings, which come after a replacement has begun.
+/// Fails for ownership warnings, which come after a copy has begun.
 #[cfg(unix)]
 struct RejectOwnershipWarning;
 
@@ -525,23 +527,16 @@ impl Reporter for RejectOwnershipWarning {
 #[cfg(unix)]
 #[test]
 fn execute_file_operation_group_should_keep_target_when_replacing_fails() {
-    use std::os::unix::fs::MetadataExt;
-
     let (root, worktree) = temp_workspace("replacing-fails");
     let target_path = worktree.join("target");
     fs::write(&target_path, "old").expect("target should be written");
     // Not a file of this user, so copying its owner gives a warning.
-    let foreign = PathBuf::from("/etc/passwd");
-    let owner = |path: &Path| {
-        fs::metadata(path)
-            .expect("metadata should be readable")
-            .uid()
-    };
+    let foreign = PathBuf::from(FOREIGN_FILE);
     let copy = FileAction::CopyFile {
         operation: FileOperationKind::Copy,
         source: foreign.clone(),
         target: PathBuf::from("target"),
-        source_path: foreign.clone(),
+        source_path: foreign,
         source_in_root: false,
         target_path: target_path.clone(),
         metadata_policy: MetadataPolicy::default(),
@@ -559,8 +554,8 @@ fn execute_file_operation_group_should_keep_target_when_replacing_fails() {
         replace: true,
     };
     let mut actions = vec![link];
-    // Root can give files away without a warning.
-    if owner(&target_path) != owner(&foreign) {
+    // Other users can give files away, or fail in another way.
+    if foreign_owner_error(&root) == Some(std::io::ErrorKind::PermissionDenied) {
         actions.push(copy);
     }
 
@@ -588,43 +583,69 @@ fn execute_file_operation_group_should_keep_target_when_replacing_fails() {
     }
 }
 
-/// A later `copy` skips a file that exists, so it must not be left empty.
+/// A later `copy` skips a file that exists, so an incomplete one would stay.
 #[cfg(unix)]
 #[test]
-fn execute_file_operation_group_should_write_content_of_new_file_before_its_owner() {
-    use std::os::unix::fs::MetadataExt;
+fn execute_file_operation_group_should_remove_new_file_when_copying_fails() {
+    use std::os::unix::fs::PermissionsExt;
 
-    let (root, worktree) = temp_workspace("new-file-owner");
-    let foreign = PathBuf::from("/etc/passwd");
-    let owner = |path: &Path| {
-        fs::metadata(path)
-            .expect("metadata should be readable")
-            .uid()
-    };
-    if owner(&worktree) == owner(&foreign) {
-        // Root can give files away without a warning.
-        return;
+    for operation in [FileOperationKind::Copy, FileOperationKind::Sync] {
+        for target in ["target", "new/nested/target", "read-only/target"] {
+            let (root, worktree) = temp_workspace("new-file-fails");
+            let Some(owner_error) = foreign_owner_error(&root) else {
+                // This user can give files away, so copying one does not fail.
+                return;
+            };
+            let read_only = worktree.join("read-only");
+            let set_mode = |mode| {
+                fs::set_permissions(&read_only, fs::Permissions::from_mode(mode))
+                    .expect("directory mode should be set");
+            };
+            fs::create_dir(&read_only).expect("directory should be created");
+            set_mode(0o555);
+            let target_path = worktree.join(target);
+            let execute = |metadata_policy| {
+                execute_file_operation_group(
+                    &plan(&root, &worktree),
+                    &group(vec![FileAction::CopyFile {
+                        operation,
+                        source: PathBuf::from(FOREIGN_FILE),
+                        target: PathBuf::from(target),
+                        source_path: PathBuf::from(FOREIGN_FILE),
+                        source_in_root: false,
+                        target_path: target_path.clone(),
+                        metadata_policy,
+                        replace: false,
+                    }]),
+                    FileExecutionOptions::default(),
+                    &mut RejectOwnershipWarning,
+                )
+            };
+
+            let failed = execute(MetadataPolicy::default());
+            let exists_after_failure = target_path.exists();
+            let retried = execute(MetadataPolicy {
+                owner: false,
+                group: false,
+                ..MetadataPolicy::default()
+            });
+            set_mode(0o755);
+
+            match failed {
+                Err(Error::Output { .. }) => {
+                    assert_eq!(owner_error, std::io::ErrorKind::PermissionDenied);
+                }
+                Err(Error::FileOperationIo { .. }) => {
+                    assert_ne!(owner_error, std::io::ErrorKind::PermissionDenied);
+                }
+                other => panic!("copying should fail, got {other:?}"),
+            }
+            assert!(!exists_after_failure, "{operation:?} {target}");
+            retried.expect("retry should succeed");
+            assert_eq!(
+                fs::read(&target_path).expect("target should be readable"),
+                fs::read(FOREIGN_FILE).expect("source should be readable")
+            );
+        }
     }
-
-    let result = execute_file_operation_group(
-        &plan(&root, &worktree),
-        &group(vec![FileAction::CopyFile {
-            operation: FileOperationKind::Copy,
-            source: foreign.clone(),
-            target: PathBuf::from("target"),
-            source_path: foreign.clone(),
-            source_in_root: false,
-            target_path: worktree.join("target"),
-            metadata_policy: MetadataPolicy::default(),
-            replace: false,
-        }]),
-        FileExecutionOptions::default(),
-        &mut RejectOwnershipWarning,
-    );
-
-    assert!(matches!(result, Err(Error::Output { .. })), "{result:?}");
-    assert_eq!(
-        fs::read(worktree.join("target")).expect("target should be readable"),
-        fs::read(foreign).expect("source should be readable")
-    );
 }

@@ -17,8 +17,10 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 #[cfg(windows)]
 use std::os::windows::fs::{FileTypeExt, OpenOptionsExt};
 
+mod creation;
 mod replacement;
 
+pub(crate) use creation::create_file;
 pub(crate) use replacement::{replace_file, replace_with_symlink};
 
 /// Identifies which side of a checksum comparison produced a read error so the
@@ -533,7 +535,7 @@ pub(crate) fn copy_file_with_metadata(
     worktree_path: &Path,
 ) -> Result<()> {
     let source_file = open_source_file(operation, source_path, Some(root_path))?;
-    copy_file_with_metadata_with_policy(
+    create_file(
         operation,
         source_file,
         target_path,
@@ -550,19 +552,64 @@ pub(crate) struct SourceFile<R = File> {
     metadata: Metadata,
 }
 
-/// A file to write metadata to, and the path that errors and warnings name for
-/// it.
+/// How to reach the entry that metadata is written to.
+#[derive(Clone, Copy)]
+enum TargetAccess<'a> {
+    Path(&'a Path),
+    /// Stays with the file when another entry takes its path.
+    Open(&'a File),
+}
+
+/// An entry to write metadata to, and the path that errors and warnings name
+/// for it.
 #[derive(Clone, Copy)]
 struct TargetFile<'a> {
-    path: &'a Path,
+    access: TargetAccess<'a>,
     reported_path: &'a Path,
 }
 
 impl<'a> TargetFile<'a> {
     fn at(path: &'a Path) -> Self {
         Self {
-            path,
+            access: TargetAccess::Path(path),
             reported_path: path,
+        }
+    }
+
+    fn open(file: &'a File, reported_path: &'a Path) -> Self {
+        Self {
+            access: TargetAccess::Open(file),
+            reported_path,
+        }
+    }
+
+    fn set_times(self, times: FileTimes) -> io::Result<()> {
+        match self.access {
+            TargetAccess::Path(path) => set_file_times(path, times),
+            TargetAccess::Open(file) => file.set_times(times),
+        }
+    }
+
+    fn set_permissions(self, permissions: fs::Permissions) -> io::Result<()> {
+        match self.access {
+            TargetAccess::Path(path) => fs::set_permissions(path, permissions),
+            TargetAccess::Open(file) => file.set_permissions(permissions),
+        }
+    }
+
+    #[cfg(unix)]
+    fn metadata(self) -> io::Result<Metadata> {
+        match self.access {
+            TargetAccess::Path(path) => fs::symlink_metadata(path),
+            TargetAccess::Open(file) => file.metadata(),
+        }
+    }
+
+    #[cfg(unix)]
+    fn set_owner(self, uid: Option<u32>, gid: Option<u32>) -> io::Result<()> {
+        match self.access {
+            TargetAccess::Path(path) => std::os::unix::fs::chown(path, uid, gid),
+            TargetAccess::Open(file) => std::os::unix::fs::fchown(file, uid, gid),
         }
     }
 
@@ -601,36 +648,6 @@ fn open_checked_source_file(
     }
 
     Ok(SourceFile { file, metadata })
-}
-
-/// Writes an open source to a target that does not exist yet.
-pub(crate) fn copy_file_with_metadata_with_policy(
-    operation: FileOperationKind,
-    mut source_file: SourceFile,
-    target_path: &Path,
-    worktree_path: &Path,
-    metadata_policy: MetadataPolicy,
-    reporter: Option<&mut dyn Reporter>,
-) -> Result<Option<crate::BootstrapWarning>> {
-    ensure_target_parent_exists(operation, target_path, worktree_path)?;
-    let mut target_file = File::options()
-        .write(true)
-        .create_new(true)
-        .open(target_path)
-        .map_err(|source| io_error(operation, target_path, source))?;
-
-    io::copy(&mut source_file.file, &mut target_file)
-        .map_err(|source| io_error(operation, target_path, source))?;
-    drop(target_file);
-
-    apply_metadata_from_source(
-        operation,
-        TargetFile::at(target_path),
-        &source_file.metadata,
-        metadata_policy,
-        MetadataTarget::File,
-        reporter,
-    )
 }
 
 pub(crate) fn apply_metadata(
@@ -676,7 +693,8 @@ fn apply_times_and_permissions(
         apply_file_times(operation, target, metadata)?;
     }
     if policy.permissions {
-        fs::set_permissions(target.path, metadata.permissions())
+        target
+            .set_permissions(metadata.permissions())
             .map_err(|source| target.io_error(operation, source))?;
     }
     Ok(())
@@ -694,7 +712,9 @@ fn apply_file_times(
     if let Ok(modified) = metadata.modified() {
         times = times.set_modified(modified);
     }
-    set_file_times(target.path, times).map_err(|source| target.io_error(operation, source))
+    target
+        .set_times(times)
+        .map_err(|source| target.io_error(operation, source))
 }
 
 #[cfg(windows)]
@@ -733,15 +753,16 @@ fn apply_ownership(
         return Ok(None);
     }
 
-    let target_metadata =
-        fs::symlink_metadata(target.path).map_err(|source| target.io_error(operation, source))?;
+    let target_metadata = target
+        .metadata()
+        .map_err(|source| target.io_error(operation, source))?;
     let uid = (policy.owner && metadata.uid() != target_metadata.uid()).then_some(metadata.uid());
     let gid = (policy.group && metadata.gid() != target_metadata.gid()).then_some(metadata.gid());
     if uid.is_none() && gid.is_none() {
         return Ok(None);
     }
 
-    match std::os::unix::fs::chown(target.path, uid, gid) {
+    match target.set_owner(uid, gid) {
         Ok(()) => Ok(None),
         Err(source) if source.kind() == std::io::ErrorKind::PermissionDenied => {
             let warning = crate::BootstrapWarning {
@@ -1137,5 +1158,7 @@ fn report(reporter: &mut dyn Reporter, event: OutputEvent) -> Result<()> {
         .map_err(|source| Error::Output { source })
 }
 
+#[cfg(test)]
+mod test_support;
 #[cfg(test)]
 mod tests;

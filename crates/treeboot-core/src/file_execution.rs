@@ -2,9 +2,9 @@ use std::path::Path;
 
 use crate::file_actions::{FileAction, PlannedFileOperationActions};
 use crate::file_system::{
-    apply_metadata, copy_file_with_metadata_with_policy, create_parent_dir, create_symlink,
-    create_target_dir, ensure_preserved_source_symlink_safe, open_source_file, remove_any,
-    replace_file, replace_with_symlink, with_writable_parent,
+    apply_metadata, create_file, create_parent_dir, create_symlink, create_target_dir,
+    ensure_preserved_source_symlink_safe, open_source_file, remove_any, replace_file,
+    replace_with_symlink, with_writable_parent,
 };
 use crate::{ActionPlan, Error, FileOperationKind, OutputEvent, Reporter, Result};
 
@@ -233,11 +233,7 @@ fn apply_action(
                 &plan.context().worktree_path,
                 || {
                     create_parent_dir(*operation, target_path, &plan.context().worktree_path)?;
-                    let write = if *replace {
-                        replace_file
-                    } else {
-                        copy_file_with_metadata_with_policy
-                    };
+                    let write = if *replace { replace_file } else { create_file };
                     let warning = write(
                         *operation,
                         source_file,

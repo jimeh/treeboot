@@ -1,4 +1,4 @@
-# treeboot Specification v2.14.0
+# treeboot Specification v2.15.0
 
 A portable worktree lifecycle helper that lets every coding agent, editor, and
 orchestration tool run the same repo-local bootstrap and teardown commands.
@@ -1760,6 +1760,42 @@ Immediately before a file operation mutates a target, treeboot must re-check the
 live target ancestor chain. If a target ancestor became a symlink or
 non-directory after validation, that operation fails before mutating the target.
 
+### Creating a file
+
+When `copy` or `sync` creates a regular file, it creates the target exclusively.
+An entry that appeared at the target after planning makes the operation fail and
+stays as it is.
+
+The content must never be readable more widely than the finished file. On
+platforms with Unix permissions, the permission bits of the new file allow only
+its owner to read or write it until the content, ownership, and modified time
+are in place. It gets its final permissions last. When permissions are ignored,
+the file has the platform's default mode for new files from the start, because
+that is also its final mode. This covers permission bits only, not access that
+the file inherits from an access control list of its directory.
+
+If the operation fails after it created the file, treeboot must delete the file
+again and report the original error. This includes failures to set the modified
+time, ownership, or permissions. A denied ownership change is only a
+[warning](#file-metadata-preservation), so it keeps the file. Directories and
+other entries that the operation already created, replaced, or deleted stay that
+way.
+
+treeboot deletes only the file that it created, and only while the target's
+ancestors are still real directories. If the file was moved away or another
+entry took its place, treeboot leaves both alone and reports only the original
+error. If the check or the deletion fails, the error also says that the
+incomplete file could not be removed, why, and that it must be removed before
+trying again. treeboot cannot exclude another program that replaces the file
+between the check and the deletion. The entry that was put there can then be
+deleted.
+
+If treeboot is interrupted, for example by a signal or a power loss, an
+incomplete file can stay at the target. On platforms with Unix permissions, its
+permission bits allow only its owner to read or write it, or are the default
+mode when permissions are ignored. treeboot gives this file no special
+treatment: a later `copy` skips it like any other existing target.
+
 ### Replacing a target
 
 When `copy`, `sync`, or `symlink` replaces an existing file or symlink, a
@@ -1843,6 +1879,7 @@ normal command-start `allow_failure` policy.
 | Copy or sync source file leaves the root path before apply  | Fail that operation before mutating the target.                 |
 | Copy or sync source file changes type or cannot be opened   | Fail that operation before mutating the target.                 |
 | Copy or sync opens another file than the one it checked     | Fail that operation before mutating the target.                 |
+| Creating a file with copy or sync fails partway             | Delete the incomplete file and report the original error.       |
 | Replacing a file or symlink fails before the new one is set | Keep the old file or symlink as it was.                         |
 | Preserved source symlink would give another link at apply   | Fail that operation before mutating the target.                 |
 | Strict mode with any sync operation                         | Fail before any file operation or command runs.                 |

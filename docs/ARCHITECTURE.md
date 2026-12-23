@@ -499,7 +499,7 @@ validation and file-operation execution._
 | `file_operations.rs` | Operation-level preparation/execution facade, prepared-group ownership, apply options/report types, lifecycle events, and compatibility application sequencing.                                                                                          | Concrete planning decisions, action mutation details, or low-level filesystem helper implementation.         |
 | `file_planning.rs`   | Planning concrete filesystem actions from validated file operations.                                                                                                                                                                                     | Config semantics, CLI argument validation, action summary modeling, output lifecycle, or mutation execution. |
 | `file_execution.rs`  | Executing planned file-action groups and emitting compact/verbose file-operation output events.                                                                                                                                                          | Planning filesystem actions or low-level filesystem helper implementation.                                   |
-| `file_system.rs`     | Low-level filesystem inspection, comparison, metadata, writable-parent, copy, symlink, delete helpers, replacement of existing entries (`file_system/replacement.rs`), and permission-denied ownership warnings for file planning and execution.         | File-operation policy, action grouping, or output lifecycle.                                                 |
+| `file_system.rs`     | Low-level filesystem inspection, comparison, metadata, writable-parent, symlink, delete helpers, creation (`file_system/creation.rs`) and replacement (`file_system/replacement.rs`) of entries, and permission-denied ownership warnings.               | File-operation policy, action grouping, or output lifecycle.                                                 |
 | `target_names.rs`    | Finding the names existing target entries have when a source name reaches them under another spelling, by file identity, and judging target spellings with the ignore rules.                                                                             | Pattern matching, traversal, include rules, or choosing actions.                                             |
 | `file_identity.rs`   | Identifying a file system entry by path or by open handle, whatever name reaches it.                                                                                                                                                                     | Deciding what a match or mismatch means.                                                                     |
 | `path_filter.rs`     | Compiling and matching copy/sync include and ignore path rules, expanding brace groups, rejecting pattern syntax Git reads differently, attributing compile failures to the failing entry, include viability pruning, and include-oriented source scans. | Config parsing, validation policy, naming the list or operation in errors, or filesystem mutation.           |
@@ -587,6 +587,13 @@ group; verbose mode reports the concrete action stream.
   absolute root, to the root again. It checks the source, opens it, and compares
   the identity of the open file with the checked one before it changes anything.
   Content and metadata then come from the open file, never from the path.
+- `file_system/creation.rs` creates files that do not exist yet, directly at the
+  target. It also has the step that fills a new file, for the target itself and
+  for a staged replacement: ownership, content, times, and permissions, in that
+  order and all through the open file. When that fails for a new target, it
+  re-checks the target's ancestors and compares the identity of the entry at the
+  target with the open file before it deletes the entry. This happens before
+  `with_writable_parent` restores the parent's permissions.
 - `file_system/replacement.rs` replaces existing files and links for `copy`,
   `sync`, and `symlink`. It completes the new entry under an exclusively created
   random name in the target's directory, then renames it over the target. A drop

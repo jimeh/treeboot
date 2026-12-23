@@ -466,6 +466,33 @@ pub(crate) fn git_worktree() -> GitWorktree {
     }
 }
 
+/// Returns a regular file that opens, but whose first read fails.
+#[cfg(target_os = "linux")]
+pub(crate) fn unreadable_file() -> &'static Path {
+    use std::io::Read;
+
+    let unreadable = Path::new("/proc/self/mem");
+    let metadata = std::fs::metadata(unreadable).unwrap_or_else(|error| {
+        skip(format!(
+            "requires readable /proc/self/mem metadata: {error}"
+        ))
+    });
+    if !metadata.is_file() {
+        skip("requires /proc/self/mem to report as a regular file");
+    }
+    let mut probe = std::fs::File::open(unreadable)
+        .unwrap_or_else(|error| skip(format!("requires /proc/self/mem to open: {error}")));
+    match probe.read(&mut [0_u8; 1]) {
+        Ok(count) => skip(format!(
+            "requires an offset-zero /proc/self/mem read failure, read {count} bytes"
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            skip("requires an offset-zero /proc/self/mem failure other than permission denied")
+        }
+        Err(_) => unreadable,
+    }
+}
+
 pub(crate) fn write_file(path: &Path, content: &str) {
     std::fs::write(path, content).expect("file should be written");
 }
