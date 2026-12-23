@@ -1206,19 +1206,21 @@ fn resolve_source(
 
     let source_path = normalize_maybe_existing(&joined)?;
     let mut entry_path = paths::follow_links_before_parents(root_path, root_path, source)?;
-    // `alias/child/..` is a directory, never the link `alias`. In an absolute
-    // source, `/repo/alias/.` is one too where the platform says so.
-    let names_directory = source.file_name().is_none()
-        || (source.is_absolute() && source.is_dir() && !source.is_symlink());
-    if names_directory && entry_path.is_symlink() {
-        entry_path = normalize_existing(&entry_path)?;
-    }
     // Keep the root's own spelling, which can be an alias.
     if entry_path != paths::normalize_lexical(&joined)
         && let Ok(relative) = entry_path.strip_prefix(canonical_root_path)
         && !relative.as_os_str().is_empty()
     {
         entry_path = root_path.join(relative);
+    }
+    // `alias/child/..` and an absolute `/repo/alias/.` can name the directory
+    // that `alias` leads to. Links in it still need the spelling `alias`.
+    if (source.file_name().is_none() || source.is_absolute())
+        && joined.is_dir()
+        && !joined.is_symlink()
+        && entry_path.is_symlink()
+    {
+        entry_path.push(".");
     }
 
     Ok((source_path, entry_path))
@@ -2071,7 +2073,7 @@ mod tests {
                 ("shared/../data", root.join("data")),
                 ("linked", root.join("linked")),
                 ("linked/../data", root.join(followed)),
-                ("linked/child/..", root.join("other").join("sub")),
+                ("linked/child/..", root.join("linked")),
             ] {
                 let mut config = empty_config();
                 config.files = vec![file_operation(

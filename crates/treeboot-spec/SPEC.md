@@ -1731,13 +1731,16 @@ matter. The default target still comes from the source text.
 operation, and validate, filter, and read the entry found there. The entry is a
 symlink only when the last component of the source names one, and that symlink
 is not followed; see
-[Symlinks inside copy and sync](#symlinks-inside-copy-and-sync). A source that
-ends in `..` is a directory.
+[Symlinks inside copy and sync](#symlinks-inside-copy-and-sync). On Unix, a
+source that ends in `..` is a directory. On Windows, `link/child/..` is `link`,
+which can be a symlink.
 
-After a name that is a symlink, a relative source ignores a trailing separator
+After a symlink to a directory, a relative source ignores a trailing separator
 or `.`, so `link/` and `link/.` name the symlink. In an absolute source these
 mean what they mean to the platform. On Unix, `/repo/link/.` is the directory
-that `link` leads to, and `copy` copies that directory.
+that `link` leads to, and `copy` copies that directory. After a file, or a
+symlink to one, such a suffix is an error where the platform cannot open the
+path.
 
 On Windows, normalized paths must be emitted in ordinary tool-friendly form when
 the platform returns an extended-length path during canonicalization. Fully

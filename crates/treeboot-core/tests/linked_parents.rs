@@ -333,7 +333,9 @@ fn a_file_source_that_is_named_like_a_directory_should_be_refused() {
     let fixture = Fixture::new();
     let context = fixture.context("root");
 
-    for source in ["data/", "data/."] {
+    fixture.link_file("data", "root/data-link");
+
+    for source in ["data/", "data/.", "data-link/", "data-link/."] {
         let options = ManualFileOperationOptions::copy(vec![source.into()]);
         let planned = manual_operation(&context, options, "out")
             .and_then(|operation| plan(&context, operation, false));
@@ -346,7 +348,7 @@ fn a_file_source_that_is_named_like_a_directory_should_be_refused() {
 }
 
 #[test]
-fn a_source_that_ends_in_a_parent_component_should_be_copied_as_a_directory() {
+fn a_source_that_ends_in_a_parent_component_should_be_what_the_platform_opens() {
     let fixture = Fixture::new();
     let absolute = fixture.path("root").join("alias/child/..");
     let absolute = absolute.to_str().expect("path should be UTF-8");
@@ -354,11 +356,11 @@ fn a_source_that_ends_in_a_parent_component_should_be_copied_as_a_directory() {
     for (source, target) in [("alias/child/..", "relative"), (absolute, "absolute")] {
         let target = fixture.copy(source, target);
 
-        assert!(
-            fs::symlink_metadata(&target)
-                .expect("target should exist")
-                .is_dir()
-        );
+        // Windows removes `child/..` and opens the link `alias`.
+        assert_eq!(target.is_symlink(), cfg!(windows));
+        if cfg!(windows) {
+            continue;
+        }
         assert_eq!(read(target.join("file")), "root/other/sub/file");
         assert_eq!(read(target.join("child/file")), "root/other/sub/child/file");
     }

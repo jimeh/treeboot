@@ -719,8 +719,13 @@ pub(crate) fn copy_and_sync_should_not_use_the_textual_source_path() {
 #[cfg(unix)]
 pub(crate) fn copy_and_sync_should_handle_source_symlink_with_directory_suffix() {
     let repo = git_worktree();
-    write_tree(repo.root_path(), &[("shared/file", "value\n")]);
+    write_tree(
+        repo.root_path(),
+        &[("shared/file", "value\n"), ("shared/child/", "")],
+    );
     symlink_dir("shared", repo.root_path().join("link"));
+    symlink_file("./file", repo.root_path().join("shared/ref"));
+    write_tree(repo.worktree_path(), &[("shared/file", "unrelated\n")]);
     let absolute = repo.root_path().join("link").display().to_string();
 
     for command in ["copy", "sync"] {
@@ -740,10 +745,36 @@ pub(crate) fn copy_and_sync_should_handle_source_symlink_with_directory_suffix()
                     .expect("relative source should be recreated as a symlink"),
                 std::path::Path::new("shared")
             );
+            let copied = repo.worktree_path().join(absolute_target);
+            assert!(!copied.is_symlink(), "{command} {suffix}");
             assert_tree(
-                &repo.worktree_path().join(absolute_target),
-                &[("file", "value\n")],
+                &copied,
+                &[("child/", ""), ("file", "value\n"), ("ref@", "")],
             );
+        }
+
+        // A link in the directory leads to the copy next to it.
+        for source in [
+            format!("{absolute}/"),
+            format!("{absolute}/."),
+            format!("{absolute}/child/.."),
+            "link/child/..".to_owned(),
+        ] {
+            treeboot()
+                .args([command, &source, "--target", "link"])
+                .current_dir(repo.worktree_path())
+                .assert()
+                .success();
+            let copied = repo.worktree_path().join("link");
+            assert!(!copied.is_symlink(), "{command} {source}");
+            assert_eq!(
+                std::fs::read_link(copied.join("ref"))
+                    .expect("nested link should be recreated")
+                    .as_os_str(),
+                "./file",
+                "{command} {source}"
+            );
+            std::fs::remove_dir_all(copied).expect("target should be removed");
         }
     }
 }
