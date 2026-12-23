@@ -659,7 +659,7 @@ impl PlannedFileOperation {
             target: parts.target,
             source_entry_path: parts.source_path.clone(),
             source_path: parts.source_path,
-            source_in_root: false,
+            source_in_root: true,
             target_path: parts.target_path,
             required: parts.required,
             compare: parts.compare,
@@ -1205,6 +1205,11 @@ fn resolve_source(
     }
 
     let source_path = normalize_maybe_existing(&joined)?;
+    // An absolute path is used as declared, so `/repo/link/.` stays a directory.
+    if source.is_absolute() && source.symlink_metadata().is_ok() {
+        return Ok((source_path, source.clone()));
+    }
+
     let mut entry_path = paths::follow_links_before_parents(root_path, root_path, source)?;
     // `alias/child/..` is a directory, never the link `alias`.
     if source.file_name().is_none() && entry_path.is_symlink() {

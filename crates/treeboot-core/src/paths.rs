@@ -41,8 +41,14 @@ pub(crate) fn normalize_maybe_existing(path: &Path) -> std::io::Result<PathBuf> 
         .map_err(|source| std::io::Error::new(std::io::ErrorKind::InvalidInput, source))?;
     let mut normalized = canonicalize(ancestor)?;
     normalized.push(suffix);
+    let normalized = normalize_lexical(&normalized);
 
-    Ok(normalize_lexical(&normalized))
+    // Without the missing name and its `..`, the rest can exist and lead through
+    // links that nothing has followed yet.
+    if suffix.components().any(|part| part == Component::ParentDir) {
+        return normalize_maybe_existing(&normalized);
+    }
+    Ok(normalized)
 }
 
 /// Returns where `path` leads from a directory, without following a link that
@@ -253,6 +259,24 @@ mod tests {
         symlink_dir(Path::new("other").join("sub"), base.join("alias"))
             .expect("link should be created");
         (temp, base)
+    }
+
+    #[test]
+    fn normalize_maybe_existing_should_follow_links_after_a_missing_component() {
+        let (_temp, base) = linked_directory();
+        let place = base.join("other").join("sub");
+
+        for (path, expected) in [
+            ("missing/../alias", place.clone()),
+            ("missing/../alias/child", place.join("child")),
+            ("missing/../alias/new", place.join("new")),
+        ] {
+            assert_eq!(
+                normalize_maybe_existing(&base.join(path)).expect("path should normalize"),
+                expected,
+                "{path}"
+            );
+        }
     }
 
     #[test]

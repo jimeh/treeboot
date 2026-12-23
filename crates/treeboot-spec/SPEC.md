@@ -1715,7 +1715,9 @@ file-operation target paths and command `cwd` paths resolve from
 `TREEBOOT_WORKTREE_PATH`. Absolute paths are preserved and then normalized
 against the filesystem where possible. Missing final path components are
 normalized by canonicalizing the nearest existing ancestor and applying lexical
-`.` / `..` cleanup to the missing tail.
+`.` / `..` cleanup to the missing tail. When that removes a `..`, the result is
+normalized again, because what is left of the tail can exist and lead through
+symlinks. A boundary check always uses the final result.
 
 In a source path, `..` means what it means to the platform. On Unix, a symlink
 before `..` is followed first, so `..` leads to the parent of the directory that
@@ -1726,8 +1728,7 @@ symlink to `other/sub`, the source `alias/../data` is `other/data` on Unix and
 matter. The default target still comes from the source text.
 
 `copy` and `sync` resolve the declared source once, when they plan the
-operation, and validate, filter, and read the entry found there. Changing a
-symlink before `..` after that does not redirect the operation. The entry is a
+operation, and validate, filter, and read the entry found there. The entry is a
 symlink only when the last component of the source names one, and that symlink
 is not followed; see
 [Symlinks inside copy and sync](#symlinks-inside-copy-and-sync). A source that

@@ -1309,6 +1309,80 @@ sync = [
     }
 }
 
+/// Nothing exists at `missing`, but the rest of the path leads out of the root.
+/// An empty source directory makes `sync` delete everything in the target.
+pub(crate) fn sources_after_a_missing_component_should_stay_inside_root() {
+    let repo = git_worktree();
+    let outside = tempfile::TempDir::new().expect("outside directory should be created");
+    std::fs::create_dir(outside.path().join("empty")).expect("source should be created");
+    symlink_dir(outside.path(), repo.root_path().join("alias"));
+    write_file(&repo.root_path().join("first"), "first\n");
+    let kept = repo.worktree_path().join("out/kept");
+    write_tree(repo.worktree_path(), &[("out/kept", "kept\n")]);
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        r#"
+copy = ["first"]
+sync = [{ source = "missing/../alias/empty", target = "out", delete = true }]
+"#,
+    );
+
+    for arguments in [
+        &["check"][..],
+        &["plan"],
+        &["run"],
+        &[
+            "sync",
+            "missing/../alias/empty",
+            "--target",
+            "out",
+            "--delete",
+        ],
+    ] {
+        treeboot()
+            .args(arguments)
+            .current_dir(repo.worktree_path())
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("source resolves outside root"));
+        assert!(kept.exists());
+        assert!(!repo.worktree_path().join("first").exists());
+    }
+}
+
+pub(crate) fn run_should_copy_allowed_source_through_symlink_out_of_root() {
+    let repo = git_worktree();
+    let outside = tempfile::TempDir::new().expect("outside directory should be created");
+    write_tree(
+        outside.path(),
+        &[("file", "file\n"), ("tree/file", "tree\n")],
+    );
+    symlink_dir(outside.path(), repo.root_path().join("alias"));
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        r#"
+dangerously_allow_sources_outside_root = true
+copy = [
+  { source = "alias/file", target = "out/file" },
+  { source = "alias/tree", target = "out/tree" },
+]
+"#,
+    );
+
+    for command in ["check", "plan", "run"] {
+        treeboot()
+            .arg(command)
+            .current_dir(repo.worktree_path())
+            .assert()
+            .success();
+    }
+
+    assert_tree(
+        &repo.worktree_path().join("out"),
+        &[("file", "file\n"), ("tree/", ""), ("tree/file", "tree\n")],
+    );
+}
+
 /// Allowing outside sources does not make a symlink out of the root safe.
 pub(crate) fn check_and_run_should_reject_source_symlink_out_of_root() {
     let repo = git_worktree();

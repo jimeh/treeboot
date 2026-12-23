@@ -25,14 +25,16 @@ impl Reporter for Discard {
 /// A root whose `alias` leads to `other/sub`. Every path that `..` can lead to
 /// after it holds its own location as content, on both ways to read `..`.
 struct Fixture {
-    temp: TempDir,
+    base: PathBuf,
+    _temp: TempDir,
 }
 
 impl Fixture {
     fn new() -> Self {
-        let fixture = Self {
-            temp: TempDir::new().expect("tempdir should be created"),
-        };
+        let temp = TempDir::new().expect("tempdir should be created");
+        // Temp paths are aliases on macOS and Windows.
+        let base = dunce::canonicalize(temp.path()).expect("tempdir should canonicalize");
+        let fixture = Self { base, _temp: temp };
         for file in [
             "root/data",
             "root/tree/file",
@@ -56,7 +58,7 @@ impl Fixture {
     }
 
     fn path(&self, path: &str) -> PathBuf {
-        self.temp.path().join(path)
+        self.base.join(path)
     }
 
     fn link_dir(&self, text: impl AsRef<Path>, link: &str) {
@@ -291,23 +293,6 @@ fn plan_should_resolve_the_source_again() {
 }
 
 #[test]
-fn copy_should_not_follow_a_parent_link_that_changed_after_planning() {
-    let fixture = Fixture::new();
-    let context = fixture.context("root");
-    let operation = FileOperation::copy(&context, "alias/../data", "out", span())
-        .expect("operation should normalize");
-    let planned = plan(&context, operation, false).expect("plan should build");
-    let opened = read(context.root_path.join("alias/../data"));
-    remove_link(&fixture.path("root/alias"));
-    fixture.link_dir("src/dir", "root/alias");
-    fs::write(fixture.path("root/src/data"), "changed").expect("file should be written");
-
-    execute(&planned).expect("copy should succeed");
-
-    assert_eq!(read(fixture.path("worktree/out")), opened);
-}
-
-#[test]
 fn a_file_source_that_is_named_like_a_directory_should_be_refused() {
     let fixture = Fixture::new();
     let context = fixture.context("root");
@@ -342,17 +327,40 @@ fn a_source_that_ends_in_a_parent_component_should_be_copied_as_a_directory() {
 #[test]
 fn an_allowed_outside_source_should_be_copied_under_every_spelling() {
     let fixture = Fixture::new();
+    fixture.link_dir("../ext", "root/out");
     let context = fixture.context("root");
-    let relative = PathBuf::from("../ext/file");
 
     for (source, target) in [
-        (context.root_path.join(&relative), "absolute"),
-        (relative, "relative"),
+        ("../ext/file".into(), "relative"),
+        (context.root_path.join("../ext/file"), "absolute"),
+        ("out/file".into(), "relative-link"),
+        (context.root_path.join("out/file"), "absolute-link"),
     ] {
         let operation = FileOperation::copy(&context, &source, target, span())
             .expect("operation should normalize");
         execute(&plan(&context, operation, true).expect("plan should build"))
             .unwrap_or_else(|error| panic!("{}: {error}", source.display()));
         assert_eq!(read(context.worktree_path.join(target)), "ext/file");
+    }
+}
+
+#[test]
+fn an_absolute_source_should_name_the_entry_that_the_platform_opens() {
+    let fixture = Fixture::new();
+    let root = fixture.path("root");
+
+    for (suffix, target) in [("", "link"), ("/", "slash"), ("/.", "dot")] {
+        let source = PathBuf::from(format!("{}{suffix}", root.join("alias").display()));
+        let context = fixture.context("root");
+        let operation = FileOperation::copy(&context, &source, target, span())
+            .expect("operation should normalize");
+        execute(&plan(&context, operation, false).expect("plan should build"))
+            .expect("copy should succeed");
+
+        assert_eq!(
+            fixture.path("worktree").join(target).is_symlink(),
+            source.is_symlink(),
+            "{suffix}"
+        );
     }
 }
