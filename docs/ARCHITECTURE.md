@@ -592,10 +592,10 @@ group; verbose mode reports the concrete action stream.
 - Actual filesystem mutations happen through `file_execution.rs` after all
   actions plan, with low-level operations delegated to `file_system.rs`.
 - Planning records whether each operation's source resolves inside the root.
-  Execution holds a regular file recorded that way, or one spelled inside an
-  absolute root, to the root again. It checks the source, opens it, and compares
-  the identity of the open file with the checked one before it changes anything.
-  Content and metadata then come from the open file, never from the path.
+  Execution holds a regular file recorded that way to the root again. It checks
+  the source, opens it, and compares the identity of the open file with the
+  checked one before it changes anything. Content and metadata then come from
+  the open file, never from the path.
 - `file_system/creation.rs` creates files that do not exist yet, directly at the
   target. It also has the step that fills a new file, for the target itself and
   for a staged replacement: ownership, content, times, and permissions, in that
