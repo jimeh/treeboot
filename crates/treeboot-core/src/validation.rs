@@ -1205,14 +1205,12 @@ fn resolve_source(
     }
 
     let source_path = normalize_maybe_existing(&joined)?;
-    // An absolute path is used as declared, so `/repo/link/.` stays a directory.
-    if source.is_absolute() && source.symlink_metadata().is_ok() {
-        return Ok((source_path, source.clone()));
-    }
-
     let mut entry_path = paths::follow_links_before_parents(root_path, root_path, source)?;
-    // `alias/child/..` is a directory, never the link `alias`.
-    if source.file_name().is_none() && entry_path.is_symlink() {
+    // `alias/child/..` is a directory, never the link `alias`. In an absolute
+    // source, `/repo/alias/.` is one too where the platform says so.
+    let names_directory = source.file_name().is_none()
+        || (source.is_absolute() && source.is_dir() && !source.is_symlink());
+    if names_directory && entry_path.is_symlink() {
         entry_path = normalize_existing(&entry_path)?;
     }
     // Keep the root's own spelling, which can be an alias.

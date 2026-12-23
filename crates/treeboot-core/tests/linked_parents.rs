@@ -293,6 +293,42 @@ fn plan_should_resolve_the_source_again() {
 }
 
 #[test]
+fn copy_should_not_follow_a_changed_link_before_a_parent_component() {
+    let fixture = Fixture::new();
+    let context = fixture.context("root");
+    let opened = read(context.root_path.join("alias/../data"));
+    let plans = [
+        PathBuf::from("alias/../data"),
+        context.root_path.join("alias/../data"),
+    ]
+    .map(|source| {
+        let target = if source.is_absolute() {
+            "absolute"
+        } else {
+            "relative"
+        };
+        let operation = FileOperation::copy(&context, source, target, span())
+            .expect("operation should normalize");
+        (
+            plan(&context, operation, false).expect("plan should build"),
+            target,
+        )
+    });
+    remove_link(&fixture.path("root/alias"));
+    fixture.link_dir("src/dir", "root/alias");
+    fs::write(fixture.path("root/src/data"), "changed").expect("file should be written");
+
+    for (planned, target) in plans {
+        execute(&planned).expect("copy should succeed");
+        assert_eq!(
+            read(fixture.path("worktree").join(target)),
+            opened,
+            "{target}"
+        );
+    }
+}
+
+#[test]
 fn a_file_source_that_is_named_like_a_directory_should_be_refused() {
     let fixture = Fixture::new();
     let context = fixture.context("root");
@@ -312,16 +348,20 @@ fn a_file_source_that_is_named_like_a_directory_should_be_refused() {
 #[test]
 fn a_source_that_ends_in_a_parent_component_should_be_copied_as_a_directory() {
     let fixture = Fixture::new();
+    let absolute = fixture.path("root").join("alias/child/..");
+    let absolute = absolute.to_str().expect("path should be UTF-8");
 
-    let target = fixture.copy("alias/child/..", "out");
+    for (source, target) in [("alias/child/..", "relative"), (absolute, "absolute")] {
+        let target = fixture.copy(source, target);
 
-    assert!(
-        fs::symlink_metadata(&target)
-            .expect("target should exist")
-            .is_dir()
-    );
-    assert_eq!(read(target.join("file")), "root/other/sub/file");
-    assert_eq!(read(target.join("child/file")), "root/other/sub/child/file");
+        assert!(
+            fs::symlink_metadata(&target)
+                .expect("target should exist")
+                .is_dir()
+        );
+        assert_eq!(read(target.join("file")), "root/other/sub/file");
+        assert_eq!(read(target.join("child/file")), "root/other/sub/child/file");
+    }
 }
 
 #[test]
@@ -357,10 +397,11 @@ fn an_absolute_source_should_name_the_entry_that_the_platform_opens() {
         execute(&plan(&context, operation, false).expect("plan should build"))
             .expect("copy should succeed");
 
-        assert_eq!(
-            fixture.path("worktree").join(target).is_symlink(),
-            source.is_symlink(),
-            "{suffix}"
-        );
+        let copied = fixture.path("worktree").join(target);
+        assert_eq!(copied.is_symlink(), source.is_symlink(), "{suffix}");
+        if !source.is_symlink() {
+            assert_eq!(read(copied.join("file")), "root/other/sub/file");
+            assert_eq!(read(copied.join("child/file")), "root/other/sub/child/file");
+        }
     }
 }

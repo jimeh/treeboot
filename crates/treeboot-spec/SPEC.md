@@ -1734,6 +1734,11 @@ is not followed; see
 [Symlinks inside copy and sync](#symlinks-inside-copy-and-sync). A source that
 ends in `..` is a directory.
 
+After a name that is a symlink, a relative source ignores a trailing separator
+or `.`, so `link/` and `link/.` name the symlink. In an absolute source these
+mean what they mean to the platform. On Unix, `/repo/link/.` is the directory
+that `link` leads to, and `copy` copies that directory.
+
 On Windows, normalized paths must be emitted in ordinary tool-friendly form when
 the platform returns an extended-length path during canonicalization. Fully
 qualified drive paths such as `C:\repo\file`, UNC paths such as

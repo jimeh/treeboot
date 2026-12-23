@@ -716,6 +716,38 @@ pub(crate) fn copy_and_sync_should_not_use_the_textual_source_path() {
     assert_copied("deep/../../../top", "top\n");
 }
 
+#[cfg(unix)]
+pub(crate) fn copy_and_sync_should_handle_source_symlink_with_directory_suffix() {
+    let repo = git_worktree();
+    write_tree(repo.root_path(), &[("shared/file", "value\n")]);
+    symlink_dir("shared", repo.root_path().join("link"));
+    let absolute = repo.root_path().join("link").display().to_string();
+
+    for command in ["copy", "sync"] {
+        for (index, suffix) in ["/", "/."].into_iter().enumerate() {
+            let relative_target = format!("{command}-relative-{index}");
+            let absolute_target = format!("{command}-absolute-{index}");
+            for (source, target) in [("link", &relative_target), (&absolute, &absolute_target)] {
+                treeboot()
+                    .args([command, &format!("{source}{suffix}"), "--target", target])
+                    .current_dir(repo.worktree_path())
+                    .assert()
+                    .success();
+            }
+
+            assert_eq!(
+                std::fs::read_link(repo.worktree_path().join(relative_target))
+                    .expect("relative source should be recreated as a symlink"),
+                std::path::Path::new("shared")
+            );
+            assert_tree(
+                &repo.worktree_path().join(absolute_target),
+                &[("file", "value\n")],
+            );
+        }
+    }
+}
+
 pub(crate) fn preserved_symlink_should_lead_to_the_path_its_source_leads_to() {
     let repo = git_worktree();
     let root = repo.root_path();
