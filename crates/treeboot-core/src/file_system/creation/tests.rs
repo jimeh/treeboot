@@ -254,17 +254,30 @@ fn failed_removal_should_be_added_to_the_original_error() {
 #[cfg(unix)]
 #[test]
 fn file_that_moved_with_its_parent_should_be_left_alone() {
-    for linked in [false, true] {
+    // Whether the worktree's alias exists when the file is created and when it is
+    // removed, and whether a link to the moved parent takes its place.
+    for (alias_before, alias_after, linked) in [
+        (true, true, false),
+        (true, false, true),
+        (false, true, true),
+    ] {
         let fixture = Fixture::new(Target::Missing);
         let moved = fixture.temp.path().join("moved");
         let alias = fixture.temp.path().join("alias");
-        symlink_dir(fixture.worktree(), &alias).expect("alias should be created");
+        let resolved = fs::canonicalize(fixture.worktree()).expect("worktree should resolve");
+        if alias_before {
+            symlink_dir(&resolved, &alias).expect("alias should be created");
+        }
         let (error, message) = fill_errors(&fixture.target()).into_iter().next().unwrap();
 
         let error = fail_in_worktree(&fixture, &alias, error, || {
+            if alias_before && !alias_after {
+                fs::remove_file(&alias).expect("alias should be removed");
+            } else if !alias_before && alias_after {
+                symlink_dir(&resolved, &alias).expect("alias should be created");
+            }
             fs::rename(fixture.worktree(), &moved).expect("worktree should move");
             if linked {
-                fs::remove_file(&alias).expect("alias should be removed");
                 symlink_dir(&moved, fixture.worktree()).expect("worktree should become a link");
             }
         });

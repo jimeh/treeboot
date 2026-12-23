@@ -1764,19 +1764,19 @@ non-directory after validation, that operation fails before mutating the target.
 
 When `copy` or `sync` creates a regular file, it opens the final target path
 exclusively and writes to it directly, without a temporary entry. If an entry
-exists there by then, the operation fails and the entry stays as it is.
-Ownership, modified time, and permissions are set on the file that was opened,
-even if another entry takes its path in the meantime. That entry stays as it is,
-and the copy still succeeds unless something else fails.
+exists there by then, the operation fails and the entry stays as it is. treeboot
+sets the ownership before it writes any content, then the modified time, and the
+permissions last. It sets them on the file that was opened, even if another
+entry takes its path in the meantime. That entry stays as it is, and the copy
+still succeeds unless something else fails.
 
 The content must never be readable more widely than the finished file. On
 platforms with Unix permissions, the permission bits of the new file allow only
 its owner to read or write it until the content, ownership, and modified time
-are in place. It gets its final permissions last. When permissions are ignored,
-the file has the platform's default mode for new files from the start, because
-that is also its final mode. In that case the ownership must be set before any
-content is written. All this covers permission bits only, not access that the
-file inherits from an access control list of its directory.
+are in place. When permissions are ignored, the file has the platform's default
+mode for new files from the start, because that is also its final mode. This
+covers permission bits only, not access that the file inherits from an access
+control list of its directory.
 
 If creating the file fails before it has its content, ownership, modified time,
 and permissions, treeboot must delete it again and report the original error. A
@@ -1786,13 +1786,14 @@ do directories and other entries that the operation already created, replaced,
 or deleted.
 
 treeboot deletes only the file that it created, and only while the target's
-ancestors are still real directories. If the file was moved away, alone or with
-its directory, or another entry took its place, treeboot leaves all of them
-alone and reports only the original error. If the check or the deletion fails,
-the error also says that the incomplete file could not be removed, why, and that
-it must be removed before trying again. treeboot cannot exclude another program
-that replaces the file between the check and the deletion. The entry that was
-put there can then be deleted.
+ancestors are still real directories. If nothing is left at the target, or
+another entry took its place, treeboot leaves everything alone and reports only
+the original error. An ancestor that is now a symlink or another non-directory
+makes the check fail. If the check or the deletion fails, the error also says
+that the incomplete file could not be removed, why, and that it must be removed
+before trying again. treeboot cannot exclude another program that replaces the
+file between the check and the deletion. The entry that was put there can then
+be deleted.
 
 If treeboot is interrupted, for example by a signal or a power loss, an
 incomplete file can stay at the target. On platforms with Unix permissions, its

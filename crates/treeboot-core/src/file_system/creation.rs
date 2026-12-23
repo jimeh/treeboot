@@ -43,8 +43,6 @@ fn create_and_fill<T>(
     worktree_path: &Path,
     fill: impl FnOnce(&File) -> Result<T>,
 ) -> Result<T> {
-    // Found only once, because without the worktree's path the target would look
-    // like one outside of it, whose ancestors are not checked.
     let anchor = matching_target_anchor(target_path, worktree_path);
     ensure_anchored_parent_exists(operation, target_path, anchor.as_deref())?;
     let file = options
@@ -52,6 +50,9 @@ fn create_and_fill<T>(
         .map_err(|source| io_error(operation, target_path, source))?;
 
     fill(&file).map_err(|error| {
+        // Without an anchor, the ancestors are not checked. The worktree's path may
+        // have resolved only then or only now, so either result is used.
+        let anchor = anchor.or_else(|| matching_target_anchor(target_path, worktree_path));
         match remove_created_file(operation, &file, target_path, anchor.as_deref()) {
             Ok(()) => error,
             Err(reason) => with_removal_failure(error, target_path, &reason.to_string()),
