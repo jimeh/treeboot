@@ -1025,20 +1025,20 @@ pub(crate) fn preserved_source_link(
         );
     }
 
-    let source_parent = source_path.parent().unwrap_or_else(|| Path::new("."));
-    let resolved_target = if raw_target.is_absolute() {
-        normalize_lexical(&raw_target)
-    } else {
-        normalize_lexical(&source_parent.join(&raw_target))
-    };
+    // The text applies to the directory that holds the link, however the link
+    // is reached.
+    let source_parent = paths::parent_dir(source_path);
+    let resolved_target = paths::canonicalize(source_parent)
+        .and_then(|directory| {
+            paths::follow_links_before_parents(&directory, source_parent, &raw_target)
+        })
+        .map_err(|source| io_error(operation, source_path, source))?;
     let target_is_dir = fs::metadata(&resolved_target)
         .map(|metadata| metadata.is_dir())
         .unwrap_or(false);
-    let final_target = resolved_target
-        .strip_prefix(&plan.context().root_path)
-        .map_or(resolved_target.clone(), |relative| {
-            plan.context().worktree_path.join(relative)
-        });
+    let final_target = path_in_root(&resolved_target, &plan.context().root_path)
+        .map(|relative| plan.context().worktree_path.join(relative))
+        .unwrap_or(resolved_target);
     let target_parent = target_path.parent().unwrap_or_else(|| Path::new("."));
     let link_target = match relative_path(target_parent, &final_target) {
         Some(relative) if !has_same_steps(&relative, &raw_target) => relative,
@@ -1046,6 +1046,28 @@ pub(crate) fn preserved_source_link(
     };
 
     Ok((link_target, final_target, target_is_dir))
+}
+
+/// Returns the root-relative path of a normalized `path` that leads into the
+/// root, even when it does not spell the root like `root_path`.
+fn path_in_root(path: &Path, root_path: &Path) -> Option<PathBuf> {
+    if let Ok(relative) = path.strip_prefix(root_path)
+        && !relative.starts_with("..")
+    {
+        return Some(relative.to_path_buf());
+    }
+
+    let root_path = paths::canonicalize(root_path).ok()?;
+    let through = |ancestor: &Path| {
+        let rest = path.strip_prefix(ancestor).ok()?;
+        let ancestor = paths::canonicalize(paths::or_current_dir(ancestor)).ok()?;
+        normalize_lexical(&ancestor.join(rest))
+            .strip_prefix(&root_path)
+            .ok()
+            .map(Path::to_path_buf)
+    };
+    // The topmost ancestor, so that a link inside the root keeps its name.
+    path.ancestors().filter_map(through).last()
 }
 
 /// Returns whether two paths differ at most in separators and `.` components.
@@ -1057,14 +1079,6 @@ fn has_same_steps(left: &Path, right: &Path) -> bool {
             .collect::<Vec<_>>()
     };
     steps(left) == steps(right)
-}
-
-pub(crate) fn raw_source_path(plan: &ActionPlan, operation: &PlannedFileOperation) -> PathBuf {
-    if operation.source().is_absolute() {
-        operation.source().to_path_buf()
-    } else {
-        normalize_lexical(&plan.context().root_path.join(operation.source()))
-    }
 }
 
 pub(crate) fn metadata(path: &Path, operation: FileOperationKind) -> Result<Metadata> {

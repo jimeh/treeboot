@@ -1,4 +1,4 @@
-# treeboot Specification v2.15.0
+# treeboot Specification v2.16.0
 
 A portable worktree lifecycle helper that lets every coding agent, editor, and
 orchestration tool run the same repo-local bootstrap and teardown commands.
@@ -1715,7 +1715,34 @@ file-operation target paths and command `cwd` paths resolve from
 `TREEBOOT_WORKTREE_PATH`. Absolute paths are preserved and then normalized
 against the filesystem where possible. Missing final path components are
 normalized by canonicalizing the nearest existing ancestor and applying lexical
-`.` / `..` cleanup to the missing tail.
+`.` / `..` cleanup to the missing tail. When that removes a `..`, the result is
+normalized again, because what is left of the tail can exist and lead through
+symlinks. A boundary check always uses the final result.
+
+In a source path, `..` means what it means to the platform. On Unix, a symlink
+before `..` is followed first, so `..` leads to the parent of the directory that
+the symlink leads to. On Windows, `..` is first removed together with the name
+before it, even when that name is a symlink. For example, when `alias` is a
+symlink to `other/sub`, the source `alias/../data` is `other/data` on Unix and
+`data` on Windows. Whatever is at the path that the other reading gives does not
+matter. The default target still comes from the source text.
+
+`copy` and `sync` resolve the declared source once, when they plan the
+operation, and validate, filter, and read the entry found there. The entry is a
+symlink only when the last component of the source names one, and that symlink
+is not followed; see
+[Symlinks inside copy and sync](#symlinks-inside-copy-and-sync). On Unix, a
+source that ends in `..` is a directory, also when the name before `..` does not
+exist. On Windows, `link/child/..` is `link`, which can be a symlink.
+
+After a symlink to a directory, a relative source ignores a trailing separator
+or `.`, so `link/` and `link/.` name the symlink. In an absolute source these
+mean what they mean to the platform. On Unix, `/repo/link/.` is the directory
+that `link` leads to, and `copy` copies that directory. After a file, or a
+symlink to one, such a suffix is an error where the platform cannot open the
+path. The same holds for an absolute source from which a missing component was
+removed, such as `/repo/missing/../file/.`. A relative source ignores the suffix
+in that case.
 
 On Windows, normalized paths must be emitted in ordinary tool-friendly form when
 the platform returns an extended-length path during canonicalization. Fully
@@ -1847,7 +1874,10 @@ target-only path, and otherwise they stay.
 ### Source boundary
 
 Every file operation source must resolve inside `TREEBOOT_ROOT_PATH`. Sources
-outside the root path are validation errors by default.
+outside the root path are validation errors by default. Allowing them does not
+allow `copy` or `sync` to use a source that is itself a symlink to a path
+outside the root path; see
+[Symlinks inside copy and sync](#symlinks-inside-copy-and-sync).
 
 Before copy or sync creates or replaces a regular file, treeboot must re-check
 and open the live source. If the source is no longer a regular file, cannot be
@@ -2498,6 +2528,32 @@ created by the current run, including as the parent directory of another path.
 This warning does not apply to a dangling source symlink, which fails
 validation. Projects that need custom symlink handling should use a configured
 command.
+
+A symlink target is root-local when it leads into `TREEBOOT_ROOT_PATH`, however
+the target text spells that path, for example through a symlink to the root
+checkout. Relative target text applies to the real directory that holds the
+source symlink, even when the source path reaches that directory through another
+symlink. `..` in the text means the same as in a
+[source path](#normalize-first).
+
+To find the root-relative path of a target, treeboot joins the directory of the
+source symlink, spelled as in the source path, with the target text and removes
+`..` lexically. When removing `..` from the source path gives another location
+than the source, that spelling uses the real path of the source's parent
+directory, followed by the last name of the source. Other symlinks inside the
+root therefore keep their names in the result. When this gives another location
+than the one the target text leads to, treeboot instead uses the real path of
+the directory that the text leads to, followed by the last name in the text, if
+the text ends in one.
+
+For example, the source symlink `src/link` has the text `detour/../dir`, and
+`src/detour` is a symlink to `other/sub`. On Unix, `src/link` leads to
+`other/dir`, and the worktree symlink at `src/link` gets the text
+`../other/dir`. On Windows, both lead to `src/dir`, and the text is `dir`.
+
+An operation source that is itself a symlink is validated and recreated like any
+other source symlink. treeboot does not traverse the directory it leads to, so
+an unsafe symlink in that directory is not a validation error.
 
 ### File metadata preservation
 

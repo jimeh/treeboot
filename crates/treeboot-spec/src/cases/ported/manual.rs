@@ -636,6 +636,255 @@ pub(crate) fn copy_and_sync_should_reject_source_symlink_to_file_with_trailing_s
     }
 }
 
+/// On Unix, `..` applies to the directory that `alias` leads to. Windows removes
+/// `alias/..` from the path before it opens anything.
+pub(crate) fn copy_and_sync_should_use_the_source_that_the_platform_opens() {
+    let repo = git_worktree();
+    let content = |unix, windows| if cfg!(windows) { windows } else { unix };
+    write_tree(
+        repo.root_path(),
+        &[
+            ("other/sub/", ""),
+            ("other/data", "followed\n"),
+            ("other/tree/followed", ""),
+            ("data", "textual\n"),
+            ("tree/textual", ""),
+        ],
+    );
+    symlink_dir(display_path("other/sub"), repo.root_path().join("alias"));
+
+    for command in ["copy", "sync"] {
+        let target = |name| format!("{command}/{name}");
+        for (source, name) in [("alias/../data", "file"), ("alias/../tree", "directory")] {
+            treeboot()
+                .args([command, source, "--target", &target(name)])
+                .current_dir(repo.worktree_path())
+                .assert()
+                .success();
+        }
+
+        assert_tree(
+            &repo.worktree_path().join(command),
+            &[
+                ("file", content("followed\n", "textual\n")),
+                ("directory/", ""),
+                (content("directory/followed", "directory/textual"), ""),
+            ],
+        );
+    }
+}
+
+/// The path that is left when `..` is removed from the text does not matter,
+/// whatever is there.
+#[cfg(unix)]
+pub(crate) fn copy_and_sync_should_not_use_the_textual_source_path() {
+    let repo = git_worktree();
+    let root = repo.root_path();
+    write_tree(
+        root,
+        &[
+            ("other/sub/deep/", ""),
+            ("other/data", "value\n"),
+            ("top", "top\n"),
+        ],
+    );
+    symlink_dir("other/sub", root.join("alias"));
+    symlink_dir("other/sub/deep", root.join("deep"));
+    let assert_copied = |source: &str, content: &str| {
+        for command in ["copy", "sync"] {
+            treeboot()
+                .args([command, "--required", source, "--target", "out"])
+                .current_dir(repo.worktree_path())
+                .assert()
+                .success();
+            let target = repo.worktree_path().join("out");
+            assert_eq!(
+                std::fs::read_to_string(&target).expect("source should be copied"),
+                content
+            );
+            std::fs::remove_file(target).expect("target should be removed");
+        }
+    };
+
+    assert_copied("alias/../data", "value\n");
+    for text in ["missing", "data", "/"] {
+        symlink_file(text, root.join("data"));
+        assert_copied("alias/../data", "value\n");
+        std::fs::remove_file(root.join("data")).expect("link should be removed");
+    }
+    // Textually, this is outside the root.
+    assert_copied("deep/../../../top", "top\n");
+}
+
+#[cfg(unix)]
+pub(crate) fn copy_and_sync_should_handle_source_symlink_with_directory_suffix() {
+    let repo = git_worktree();
+    write_tree(
+        repo.root_path(),
+        &[("shared/file", "value\n"), ("shared/child/", "")],
+    );
+    symlink_dir("shared", repo.root_path().join("link"));
+    symlink_file("./file", repo.root_path().join("shared/ref"));
+    write_tree(repo.worktree_path(), &[("shared/file", "unrelated\n")]);
+    let absolute = repo.root_path().join("link").display().to_string();
+
+    for command in ["copy", "sync"] {
+        for (index, suffix) in ["/", "/."].into_iter().enumerate() {
+            let relative_target = format!("{command}-relative-{index}");
+            let absolute_target = format!("{command}-absolute-{index}");
+            for (source, target) in [("link", &relative_target), (&absolute, &absolute_target)] {
+                treeboot()
+                    .args([command, &format!("{source}{suffix}"), "--target", target])
+                    .current_dir(repo.worktree_path())
+                    .assert()
+                    .success();
+            }
+
+            assert_eq!(
+                std::fs::read_link(repo.worktree_path().join(relative_target))
+                    .expect("relative source should be recreated as a symlink"),
+                std::path::Path::new("shared")
+            );
+            let copied = repo.worktree_path().join(absolute_target);
+            assert!(!copied.is_symlink(), "{command} {suffix}");
+            assert_tree(
+                &copied,
+                &[("child/", ""), ("file", "value\n"), ("ref@", "")],
+            );
+        }
+
+        for source in ["shared/file/.", "missing/../shared/file/."] {
+            let source = repo.root_path().join(source);
+            treeboot()
+                .arg(command)
+                .arg(&source)
+                .args(["--target", "file"])
+                .current_dir(repo.worktree_path())
+                .assert()
+                .failure();
+            assert!(!repo.worktree_path().join("file").exists());
+        }
+
+        // A link in the directory leads to the copy next to it.
+        for source in [
+            format!("{absolute}/"),
+            format!("{absolute}/."),
+            format!("{absolute}/child/.."),
+            format!("{absolute}/missing/.."),
+            "link/child/..".to_owned(),
+            "link/missing/..".to_owned(),
+        ] {
+            treeboot()
+                .args([command, &source, "--target", "link"])
+                .current_dir(repo.worktree_path())
+                .assert()
+                .success();
+            let copied = repo.worktree_path().join("link");
+            assert!(!copied.is_symlink(), "{command} {source}");
+            assert_eq!(
+                std::fs::read_link(copied.join("ref"))
+                    .expect("nested link should be recreated")
+                    .as_os_str(),
+                "./file",
+                "{command} {source}"
+            );
+            std::fs::remove_dir_all(copied).expect("target should be removed");
+        }
+    }
+}
+
+pub(crate) fn preserved_symlink_should_lead_to_the_path_its_source_leads_to() {
+    let repo = git_worktree();
+    let root = repo.root_path();
+    write_tree(
+        root,
+        &[
+            ("other/sub/name", ""),
+            ("other/data", ""),
+            ("other/dir/", ""),
+            ("src/dir/", ""),
+        ],
+    );
+    for (text, link) in [
+        ("../other/sub", "src/detour"),
+        ("detour/../dir", "src/link"),
+        ("other/sub", "alias"),
+    ] {
+        symlink_dir(display_path(text), root.join(link));
+    }
+    symlink_file(display_path("../data"), root.join("other/sub/up"));
+    symlink_file("name", root.join("other/sub/plain"));
+    let linked = |unix, windows| if cfg!(windows) { windows } else { unix };
+
+    for command in ["copy", "sync"] {
+        for (source, target, expected) in [
+            ("src", "src/link", linked("../other/dir", "dir")),
+            (
+                "src",
+                "deep/moved/link",
+                linked("../../other/dir", "../../src/dir"),
+            ),
+            // The text applies to the directory that holds the link.
+            ("alias/up", "up", "other/data"),
+            ("alias/up", "alias/up", "../other/data"),
+            // This needs no rewrite.
+            ("alias/plain", "alias/plain", "name"),
+        ] {
+            let repo_target = if source == "src" {
+                target.trim_end_matches("/link")
+            } else {
+                target
+            };
+            treeboot()
+                .args([command, source, "--target", repo_target])
+                .current_dir(repo.worktree_path())
+                .assert()
+                .success();
+
+            let link = std::fs::read_link(repo.worktree_path().join(target))
+                .expect("target should be a symlink");
+            assert_eq!(
+                link.as_os_str(),
+                display_path(expected).as_str(),
+                "{target}"
+            );
+        }
+        for path in ["src", "deep", "alias"] {
+            std::fs::remove_dir_all(repo.worktree_path().join(path))
+                .expect("target should be removed");
+        }
+        std::fs::remove_file(repo.worktree_path().join("up")).expect("target should be removed");
+    }
+}
+
+pub(crate) fn copy_and_sync_should_not_look_behind_a_source_symlink() {
+    let repo = git_worktree();
+    let outside = tempfile::NamedTempFile::new().expect("outside file should be created");
+    write_tree(repo.root_path(), &[("shared/dir/file", "")]);
+    symlink_file(outside.path(), repo.root_path().join("shared/dir/unsafe"));
+    symlink_dir(display_path("shared/dir"), repo.root_path().join("link"));
+
+    for command in ["copy", "sync"] {
+        for (target, filter, expected) in [
+            ("link", &[][..], "shared/dir"),
+            ("deep/link", &[], "../shared/dir"),
+            ("filtered", &["--include", "missing"], "shared/dir"),
+        ] {
+            let target = format!("{command}-{target}");
+            treeboot()
+                .args([command, "link", "--target", &target])
+                .args(filter)
+                .current_dir(repo.worktree_path())
+                .assert()
+                .success();
+
+            let link = std::fs::read_link(repo.worktree_path().join(&target))
+                .expect("target should be a symlink");
+            assert_eq!(link.as_os_str(), display_path(expected).as_str());
+        }
+    }
+}
+
 fn sync_shared(repo: &GitWorktree) -> assert_cmd::assert::Assert {
     treeboot()
         .args(["sync", "shared", "--compare", "checksum", "--verbose"])

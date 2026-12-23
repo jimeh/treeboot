@@ -3,7 +3,7 @@ use predicates::prelude::*;
 use crate::cases::support::{
     assert_context_shape, assert_diagnostic_names, assert_json_object_keys,
     assert_single_warning_line, assert_single_warning_string, canonical_path, git_repo,
-    git_worktree, parse_json, symlink_file, toml_string_path, treeboot, write_file,
+    git_worktree, parse_json, symlink_dir, symlink_file, toml_string_path, treeboot, write_file,
 };
 
 #[cfg(unix)]
@@ -786,6 +786,31 @@ pub(crate) fn check_json_should_carry_zero_match_include_warnings() {
 
     assert_json_object_keys(&json, &["action", "context", "warnings"]);
     assert_single_warning_string(&json["warnings"]);
+}
+
+pub(crate) fn check_should_not_look_behind_a_source_symlink() {
+    let repo = git_worktree();
+    let outside = tempfile::NamedTempFile::new().expect("outside file should be created");
+    std::fs::create_dir_all(repo.root_path().join("shared")).expect("source should be created");
+    write_file(&repo.root_path().join("shared/file.txt"), "data\n");
+    symlink_file(outside.path(), repo.root_path().join("shared/unsafe"));
+    symlink_dir("shared", repo.root_path().join("link"));
+    write_file(
+        &repo.worktree_path().join(".treeboot.toml"),
+        r#"copy = ["link", { source = "link", target = "filtered", include = ["docs/**"] }]"#,
+    );
+
+    let json = treeboot()
+        .args(["check", "--json"])
+        .current_dir(repo.worktree_path())
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let json = parse_json(json, "check");
+
+    assert_eq!(json["warnings"], serde_json::json!([]));
 }
 
 pub(crate) fn check_should_reject_include_with_sync_delete() {

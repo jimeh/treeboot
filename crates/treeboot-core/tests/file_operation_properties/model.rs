@@ -157,10 +157,13 @@ fn apply(case: &Case, source: Node, target: Option<Node>) -> Option<Node> {
 }
 
 /// Returns what a source link becomes in the target. The target is deeper than
-/// the source, so the text is always rewritten, without a trailing separator.
+/// the source, so the text is always rewritten, without a trailing separator and
+/// without steps through a link and back.
 pub const fn rewritten(source: Node) -> Node {
     match source {
-        Node::Link(Referent::SlashedDirectory) => Node::Link(Referent::Directory),
+        Node::Link(Referent::SlashedDirectory | Referent::DirectoryPastLink) => {
+            Node::Link(Referent::Directory)
+        }
         source => source,
     }
 }

@@ -545,10 +545,11 @@ fn entry_pair() -> BoxedStrategy<Pair> {
         1 => source_link().prop_map(|link| (Some(link), None)),
         1 => source_link().prop_map(|link| (Some(link), Some(link))),
         1 => (source_link(), target_link()).prop_map(both),
-        3 => select(vec![
+        4 => select(vec![
             (Referent::File, Referent::SlashedFile),
             (Referent::Directory, Referent::SlashedDirectory),
             (Referent::SlashedDirectory, Referent::Directory),
+            (Referent::DirectoryPastLink, Referent::Directory),
         ])
         .prop_map(|(source, target)| both((Node::Link(source), Node::Link(target)))),
         1 => (source_link(), file()).prop_map(both),
@@ -658,6 +659,7 @@ fn source_link() -> impl Strategy<Value = Node> {
         5 => Just(Referent::File),
         4 => Just(Referent::Directory),
         2 => Just(Referent::SlashedDirectory),
+        3 => Just(Referent::DirectoryPastLink),
         1 => select(vec![Referent::Missing, Referent::SlashedFile, Referent::Elsewhere]),
     ]
     .prop_map(Node::Link)

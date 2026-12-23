@@ -6,7 +6,7 @@ use crate::file_actions::{
 };
 use crate::file_system::{
     conflict, ensure_target_ancestors, file_sync_changed, maybe_metadata, metadata,
-    metadata_drifted, preserved_source_link, raw_source_path, relative_path,
+    metadata_drifted, preserved_source_link, relative_path,
 };
 use crate::path_filter::{
     PathIgnoreRules, PathIncludeRules, PatternListError, invalid_include_pattern,
@@ -109,17 +109,18 @@ pub(crate) fn plan_file_operation_group(
         operation: operation.operation(),
         source: operation.source().to_path_buf(),
         target: operation.target().to_path_buf(),
-        expanded: operation_source_is_directory(plan, operation),
+        expanded: operation_source_is_directory(operation),
         actions,
     })
 }
 
-fn operation_source_is_directory(plan: &ActionPlan, operation: &PlannedFileOperation) -> bool {
+fn operation_source_is_directory(operation: &PlannedFileOperation) -> bool {
     if operation.status() == PlannedFileStatus::SkippedMissingSource {
         return false;
     }
 
-    raw_source_path(plan, operation)
+    operation
+        .source_entry_path()
         .symlink_metadata()
         .map(|metadata| metadata.is_dir())
         .unwrap_or(false)
@@ -155,12 +156,12 @@ fn plan_tree(
     mode: TreePlanMode,
     actions: &mut Vec<FileAction>,
 ) -> Result<()> {
-    let source_path = raw_source_path(plan, operation);
-    let metadata = metadata(&source_path, operation.operation())?;
-    let ignore_rules = operation_ignore_rules(plan, operation, &source_path)?;
-    let include_rules = operation_include_rules(plan, operation, &source_path)?;
+    let source_path = operation.source_entry_path();
+    let metadata = metadata(source_path, operation.operation())?;
+    let ignore_rules = operation_ignore_rules(plan, operation, source_path)?;
+    let include_rules = operation_include_rules(plan, operation, source_path)?;
     let mut filter = TreeFilterContext {
-        source_root_path: &source_path,
+        source_root_path: source_path,
         ignore: ignore_rules.as_ref(),
         include: include_rules.as_ref(),
         target_names: ignore_rules
@@ -174,7 +175,7 @@ fn plan_tree(
         operation,
         &mut filter,
         CopyEntry {
-            source_path: &source_path,
+            source_path,
             target_path: operation.target_path(),
             source: operation.source(),
             target: operation.target(),

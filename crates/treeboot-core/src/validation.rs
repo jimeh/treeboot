@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use std::fmt;
 
@@ -530,6 +530,9 @@ pub struct PlannedFileOperation {
     target: PathBuf,
     /// Normalized source path.
     source_path: PathBuf,
+    /// Path of the source entry itself, which `copy` and `sync` read. Unlike in
+    /// `source_path`, a source that is a link is not followed.
+    source_entry_path: PathBuf,
     /// Whether the normalized source path is inside the root.
     source_in_root: bool,
     /// Normalized target path.
@@ -577,6 +580,10 @@ impl PlannedFileOperation {
     #[must_use]
     pub fn source_path(&self) -> &Path {
         &self.source_path
+    }
+
+    pub(crate) fn source_entry_path(&self) -> &Path {
+        &self.source_entry_path
     }
 
     pub(crate) const fn source_in_root(&self) -> bool {
@@ -650,8 +657,9 @@ impl PlannedFileOperation {
             operation: parts.operation,
             source: parts.source,
             target: parts.target,
+            source_entry_path: parts.source_path.clone(),
             source_path: parts.source_path,
-            source_in_root: false,
+            source_in_root: true,
             target_path: parts.target_path,
             required: parts.required,
             compare: parts.compare,
@@ -853,6 +861,7 @@ pub(super) fn plan_file_operations(
         files,
         options,
         &target_paths,
+        context,
         root_path.as_path(),
         worktree_path.as_path(),
     )
@@ -1082,6 +1091,7 @@ fn build_file_operations(
     files: &[FileOperation],
     options: ActionPlanOptions,
     target_paths: &[PathBuf],
+    context: &Worktree,
     root_path: &Path,
     worktree_path: &Path,
 ) -> Result<(Vec<PlannedFileOperation>, Vec<PlanWarning>)> {
@@ -1091,21 +1101,26 @@ fn build_file_operations(
     for (operation, target_path) in files.iter().zip(target_paths) {
         validate_target_boundary(origin, options, operation, target_path, worktree_path)?;
 
-        let source_path = normalize_maybe_existing(&operation.source_path).map_err(|source| {
-            file_plan_error(
-                origin,
-                Some(operation.declaration),
-                format!(
-                    "failed to resolve source {}: {source}",
-                    operation.source.display()
-                ),
-            )
-        })?;
+        let (source_path, source_entry_path) =
+            resolve_source(operation, &context.root_path, root_path).map_err(|source| {
+                file_plan_error(
+                    origin,
+                    Some(operation.declaration),
+                    format!(
+                        "failed to resolve source {}: {source}",
+                        operation.source.display()
+                    ),
+                )
+            })?;
         validate_source_boundary(origin, options, operation, &source_path, root_path)?;
-        let ignore_rules = operation_ignore_rules(origin, operation, &source_path)?;
-        let include_rules = operation_include_rules(origin, operation, &source_path)?;
+        let ignore_rules = operation_ignore_rules(origin, operation, &source_entry_path)?;
+        let include_rules = operation_include_rules(origin, operation, &source_entry_path)?;
 
-        let status = match source_exists(origin, operation, source_path.as_path())? {
+        let checked_path = match operation.operation {
+            FileOperationKind::Copy | FileOperationKind::Sync => &source_entry_path,
+            FileOperationKind::Symlink => &source_path,
+        };
+        let status = match source_exists(origin, operation, checked_path)? {
             true => {
                 if matches!(
                     operation.operation,
@@ -1114,19 +1129,18 @@ fn build_file_operations(
                     validate_source_symlinks(
                         origin,
                         operation,
-                        source_path.as_path(),
+                        &source_entry_path,
                         root_path,
                         ignore_rules.as_ref(),
                         include_rules.as_ref(),
                     )?;
 
-                    // Gate the zero-match warning on the raw declared source:
-                    // normalization resolves symlinks, but a source symlink is
-                    // planned as a symlink and include never applies to it.
+                    // A source symlink is planned as a symlink, and include
+                    // never applies to it.
                     if let Some(include) = include_rules.as_ref()
-                        && std::fs::symlink_metadata(&operation.source_path)
+                        && std::fs::symlink_metadata(&source_entry_path)
                             .is_ok_and(|metadata| metadata.is_dir())
-                        && !include_matches_any_source_path(&source_path, include)
+                        && !include_matches_any_source_path(&source_entry_path, include)
                     {
                         warnings.push(PlanWarning::IncludeMatchedNothing {
                             operation: operation.operation,
@@ -1157,6 +1171,7 @@ fn build_file_operations(
             target: operation.target.clone(),
             source_in_root: is_within(&source_path, root_path),
             source_path,
+            source_entry_path,
             target_path: target_path.clone(),
             required: operation.required,
             compare: operation.compare,
@@ -1171,6 +1186,51 @@ fn build_file_operations(
     }
 
     Ok((planned, warnings))
+}
+
+/// Returns the source's path with every link followed, and the path of the
+/// source entry itself.
+fn resolve_source(
+    operation: &FileOperation,
+    root_path: &Path,
+    canonical_root_path: &Path,
+) -> std::io::Result<(PathBuf, PathBuf)> {
+    let source = &operation.source;
+    let joined = root_path.join(source);
+    if operation.operation == FileOperationKind::Symlink {
+        return Ok((
+            normalize_maybe_existing(&operation.source_path)?,
+            paths::normalize_lexical(&joined),
+        ));
+    }
+
+    let source_path = normalize_maybe_existing(&joined)?;
+    let mut entry_path = paths::follow_links_before_parents(root_path, root_path, source)?;
+    // Keep the root's own spelling, which can be an alias.
+    if entry_path != paths::normalize_lexical(&joined)
+        && let Ok(relative) = entry_path.strip_prefix(canonical_root_path)
+        && !relative.as_os_str().is_empty()
+    {
+        entry_path = root_path.join(relative);
+    }
+    // `alias/child/..` and an absolute `/repo/alias/.` name the directory that
+    // `alias` leads to, unless the platform drops the `.`, as Windows does.
+    // Links in the directory still need the spelling `alias`.
+    let has_suffix = source.components().as_path().as_os_str() != source.as_os_str();
+    let names_directory = source.components().next_back() == Some(Component::ParentDir)
+        || (source.is_absolute() && has_suffix);
+    if names_directory && (entry_path.is_symlink() || !entry_path.is_dir()) {
+        let directory = entry_path.join(".");
+        match std::fs::symlink_metadata(&directory) {
+            Ok(metadata) if metadata.is_dir() => entry_path = directory,
+            Ok(_) => {}
+            // A missing source or a dangling link is reported later.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+
+    Ok((source_path, entry_path))
 }
 
 fn validate_target_boundary(
@@ -1999,6 +2059,41 @@ mod tests {
             "invalid copy file operation: invalid --include pattern `{a,b` for copy shared -> \
              shared: unclosed brace group; escape a literal `{` as `\\{`"
         );
+    }
+
+    #[test]
+    fn plan_should_spell_the_source_entry_below_the_context_root() {
+        let (root, worktree, alias_root, alias_worktree) = aliased_workspace("source-entry");
+        for directory in ["other/sub/child", "shared"] {
+            std::fs::create_dir_all(root.join(directory)).expect("source should be created");
+        }
+        for file in ["data", "other/data"] {
+            std::fs::write(root.join(file), file).expect("source should be written");
+        }
+        symlink_dir(Path::new("other").join("sub"), root.join("linked"))
+            .expect("source link should be created");
+        let followed = if cfg!(windows) { "data" } else { "other/data" };
+
+        for (root, worktree) in [(&root, &worktree), (&alias_root, &alias_worktree)] {
+            for (source, expected) in [
+                ("shared", root.join("shared")),
+                ("shared/../data", root.join("data")),
+                ("linked", root.join("linked")),
+                ("linked/../data", root.join(followed)),
+                ("linked/child/..", root.join("linked")),
+            ] {
+                let mut config = empty_config();
+                config.files = vec![file_operation(
+                    FileOperationKind::Copy,
+                    root,
+                    worktree,
+                    source,
+                    "out",
+                )];
+                let plan = plan(&config, root, worktree).expect("plan should build");
+                assert_eq!(plan.files()[0].source_entry_path(), expected, "{source}");
+            }
+        }
     }
 
     #[test]

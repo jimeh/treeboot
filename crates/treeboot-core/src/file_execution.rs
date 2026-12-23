@@ -219,11 +219,8 @@ fn apply_action(
             replace,
         } => {
             let root_path = plan.context().root_path.as_path();
-            // A path spelled inside the root is held to it even when planning
-            // resolved it elsewhere, such as through a symlink.
-            let required_root = (*source_in_root
-                || (source_path.is_absolute() && source_path.starts_with(root_path)))
-            .then_some(root_path);
+            // Validation allowed any other source to be outside the root.
+            let required_root = source_in_root.then_some(root_path);
             // Open the source first, so a source that is refused or unreadable
             // changes nothing.
             let source_file = open_source_file(*operation, source_path, required_root)?;

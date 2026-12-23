@@ -57,9 +57,21 @@ pub enum Referent {
     SlashedFile,
     /// The directory, by a text with a trailing separator.
     SlashedDirectory,
+    /// The directory, by a text with `..` after a link. Only the platform's way
+    /// to read `..` leads there. The other one leads to a decoy.
+    DirectoryPastLink,
     Missing,
     Elsewhere,
 }
+
+/// A directory link below a checkout, and its text. From the link, `../dir` leads
+/// to `ref/dir` the way this platform reads it, and to `ref/decoy/dir` the other
+/// way: Windows removes the link's name together with `..`, and Unix follows it.
+const DETOUR: (&str, &str) = if cfg!(windows) {
+    ("ref/detour", "decoy/sub")
+} else {
+    ("ref/decoy/detour", "../sub")
+};
 
 /// Returns the text of a link at `path` below `side`, which is [`SOURCE`] or
 /// [`TARGET`].
@@ -75,6 +87,7 @@ pub fn link_text(side: &str, path: &Path, referent: Referent) -> PathBuf {
                 .iter()
                 .collect()
         }
+        Referent::DirectoryPastLink => Path::new(checkout).join(DETOUR.0).join("../dir"),
         Referent::Missing => [checkout, OsStr::new("ref"), OsStr::new("missing")]
             .iter()
             .collect(),
@@ -298,17 +311,34 @@ impl Fixture {
 
         // The names below each referent also occur in generated trees, so
         // following a link finds something to read, replace, or delete.
-        for referent in ["root/ref/dir", "worktree/ref/dir", "elsewhere"] {
+        for referent in [
+            "root/ref/dir",
+            "root/ref/decoy/dir",
+            "worktree/ref/dir",
+            "worktree/ref/decoy/dir",
+            "elsewhere",
+        ] {
             fixture.write_bystander(&format!("{referent}/keep"));
             fixture.write_bystander(&format!("{referent}/a/keep"));
         }
         for bystander in [
             "root/ref/file",
+            "root/ref/sub/file",
+            "root/ref/decoy/sub/file",
             "worktree/ref/file",
+            "worktree/ref/sub/file",
+            "worktree/ref/decoy/sub/file",
             "root/other",
             "worktree/out/other",
         ] {
             fixture.write_bystander(bystander);
+        }
+        if symlinks_supported() {
+            let text: PathBuf = Path::new(DETOUR.1).iter().collect();
+            for checkout in ["root", "worktree"] {
+                symlink(&text, &fixture.path(checkout).join(DETOUR.0), true)
+                    .expect("symlink should be created");
+            }
         }
         fixture.write_tree(SOURCE, source);
         if !target.is_empty() {
@@ -370,7 +400,10 @@ impl Fixture {
                 Node::Link(referent) => {
                     let to_directory = matches!(
                         referent,
-                        Referent::Directory | Referent::SlashedDirectory | Referent::Elsewhere
+                        Referent::Directory
+                            | Referent::SlashedDirectory
+                            | Referent::DirectoryPastLink
+                            | Referent::Elsewhere
                     );
                     symlink(&link_target(referent), &path, to_directory)
                         .expect("symlink should be created");
