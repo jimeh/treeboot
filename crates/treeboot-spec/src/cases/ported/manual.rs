@@ -7,6 +7,8 @@ use crate::cases::support::{
     git_worktree, names_alias, symlink_dir, symlink_file, treeboot, write_file, write_tree,
 };
 
+#[cfg(target_os = "linux")]
+use crate::cases::support::unreadable_file;
 #[cfg(unix)]
 use crate::cases::support::{assert_single_warning_line, skip, write_executable_script};
 
@@ -399,6 +401,87 @@ pub(crate) fn sync_should_honor_ignore_metadata_permissions() {
         .mode()
         & 0o777;
     assert_eq!(mode, 0o644);
+}
+
+#[cfg(unix)]
+pub(crate) fn new_file_should_get_source_or_default_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode = |path: &std::path::Path| {
+        let metadata = std::fs::metadata(path).expect("metadata should be readable");
+        metadata.permissions().mode() & 0o7777
+    };
+
+    for command in ["copy", "sync"] {
+        let repo = git_worktree();
+        let source = repo.root_path().join("secret");
+        write_file(&source, "value\n");
+        let default_mode = mode(&source);
+        std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o600))
+            .expect("source mode should be set");
+
+        for (target, options, expected) in [
+            ("preserved", &[][..], 0o600),
+            (
+                "ignored",
+                &["--ignore-metadata", "permissions"][..],
+                default_mode,
+            ),
+        ] {
+            treeboot()
+                .args([command, "secret", "--target", target])
+                .args(options)
+                .current_dir(repo.worktree_path())
+                .assert()
+                .success();
+
+            assert_eq!(
+                mode(&repo.worktree_path().join(target)),
+                expected,
+                "{command} {target}"
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn failed_copy_or_sync_should_not_leave_a_new_file() {
+    let source = unreadable_file();
+
+    for command in ["copy", "sync"] {
+        for target in ["target", "new/nested/target"] {
+            let repo = git_worktree();
+            write_file(
+                &repo.worktree_path().join(".treeboot.toml"),
+                "dangerously_allow_sources_outside_root = true\n",
+            );
+
+            // An incomplete file would make a second `copy` skip the target.
+            for attempt in 1..=2 {
+                treeboot()
+                    .arg(command)
+                    .arg(source)
+                    .args(["--target", target])
+                    .current_dir(repo.worktree_path())
+                    .assert()
+                    .code(1)
+                    .stderr(predicate::str::is_empty().not());
+
+                assert!(
+                    !repo.worktree_path().join(target).exists(),
+                    "{command} {target}, attempt {attempt}"
+                );
+            }
+            // Its parent shows that the operation got as far as the file.
+            assert!(
+                repo.worktree_path()
+                    .join(target)
+                    .parent()
+                    .is_some_and(std::path::Path::is_dir),
+                "{command} {target}"
+            );
+        }
+    }
 }
 
 pub(crate) fn sync_should_repair_metadata_of_read_only_target() {

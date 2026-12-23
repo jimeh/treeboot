@@ -8,7 +8,7 @@ use crate::cases::support::{
 };
 
 #[cfg(target_os = "linux")]
-use crate::cases::support::skip;
+use crate::cases::support::unreadable_file;
 #[cfg(unix)]
 use crate::cases::support::write_executable_script;
 
@@ -3441,29 +3441,8 @@ pub(crate) fn structured_run_should_preflight_non_utf8_expanded_child_before_mut
 
 #[cfg(target_os = "linux")]
 pub(crate) fn structured_execute_failure_should_keep_stdout_empty_and_prior_effects_only() {
-    use std::io::Read;
-
     let repo = git_worktree();
-    let unreadable_source = std::path::Path::new("/proc/self/mem");
-    let metadata = std::fs::metadata(unreadable_source).unwrap_or_else(|error| {
-        skip(format!(
-            "requires readable /proc/self/mem metadata: {error}"
-        ))
-    });
-    if !metadata.is_file() {
-        skip("requires /proc/self/mem to report as a regular file");
-    }
-    let mut probe = std::fs::File::open(unreadable_source)
-        .unwrap_or_else(|error| skip(format!("requires /proc/self/mem to open: {error}")));
-    match probe.read(&mut [0_u8; 1]) {
-        Ok(count) => skip(format!(
-            "requires an offset-zero /proc/self/mem read failure, read {count} bytes"
-        )),
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-            skip("requires an offset-zero /proc/self/mem failure other than permission denied")
-        }
-        Err(_) => {}
-    }
+    let unreadable_source = unreadable_file();
     write_file(&repo.root_path().join("first.txt"), "first\n");
     write_file(
         &repo.worktree_path().join(".treeboot.toml"),
@@ -3492,11 +3471,8 @@ copy = [
             .expect("the earlier action should remain applied"),
         "first\n"
     );
-    assert_eq!(
-        std::fs::metadata(repo.worktree_path().join("second.txt"))
-            .expect("the failing copy should leave its created target")
-            .len(),
-        0,
-        "the failing copy should leave only an empty target"
+    assert!(
+        !repo.worktree_path().join("second.txt").exists(),
+        "the failing copy should not leave its created target"
     );
 }

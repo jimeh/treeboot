@@ -4,7 +4,7 @@
 //! and then renamed over the target.
 
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
+use std::fs;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -12,12 +12,12 @@ use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::os::windows::fs::FileTypeExt;
 
+use super::creation::{fill_file, new_file_options};
 use super::{
-    SourceFile, TargetFile, apply_ownership, apply_times_and_permissions, conflict,
-    create_symlink_impl, ensure_target_parent_exists, io_error, maybe_metadata,
-    remove_file_or_link,
+    SourceFile, conflict, create_symlink_impl, ensure_target_parent_exists, io_error,
+    maybe_metadata, remove_file_or_link,
 };
-use crate::file_actions::{MetadataPolicy, MetadataTarget};
+use crate::file_actions::MetadataPolicy;
 use crate::{FileOperationKind, Reporter, Result};
 
 const NAME_ATTEMPTS: usize = 16;
@@ -32,33 +32,24 @@ fn rename_entry(from: &Path, to: &Path) -> io::Result<()> {
 /// Replaces the target with a copy of an open source.
 pub(crate) fn replace_file<R: Read>(
     operation: FileOperationKind,
-    mut source_file: SourceFile<R>,
+    source_file: SourceFile<R>,
     target_path: &Path,
     worktree_path: &Path,
     metadata_policy: MetadataPolicy,
     reporter: Option<&mut dyn Reporter>,
 ) -> Result<Option<crate::BootstrapWarning>> {
-    let options = staged_file_options(&source_file.metadata, metadata_policy);
-    let (staged, mut file) = StagedEntry::create(target_path, |path| options.open(path))
+    let options = new_file_options(&source_file.metadata, metadata_policy);
+    let (staged, file) = StagedEntry::create(target_path, |path| options.open(path))
         .map_err(|source| io_error(operation, target_path, source))?;
-    let target = TargetFile {
-        path: &staged.path,
-        reported_path: target_path,
-    };
-    let metadata = &source_file.metadata;
-    // Before the content, because with permissions ignored the group that the
-    // file was created with may be able to read it.
-    let warning = apply_ownership(operation, target, metadata, metadata_policy, reporter)?;
-    io::copy(&mut source_file.file, &mut file)
-        .map_err(|source| target.io_error(operation, source))?;
-    drop(file);
-    apply_times_and_permissions(
+    let warning = fill_file(
         operation,
-        target,
-        metadata,
+        source_file,
+        &file,
+        target_path,
         metadata_policy,
-        MetadataTarget::File,
+        reporter,
     )?;
+    drop(file);
     publish(operation, staged, target_path, worktree_path, &rename_entry)?;
 
     Ok(warning)
@@ -135,24 +126,6 @@ fn create_with_free_name<T>(
         io::ErrorKind::AlreadyExists,
         "no free name for a temporary entry next to the target",
     ))
-}
-
-fn staged_file_options(source: &fs::Metadata, metadata_policy: MetadataPolicy) -> OpenOptions {
-    let mut options = File::options();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    if metadata_policy.permissions {
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-
-        // Only the owner may read the content before the final permissions apply,
-        // and only if those allow it. Without them, the mode that creation gives
-        // is the final one.
-        options.mode(0o200 | (source.mode() & 0o400));
-    }
-    #[cfg(not(unix))]
-    let _ = (source, metadata_policy);
-
-    options
 }
 
 fn publish(

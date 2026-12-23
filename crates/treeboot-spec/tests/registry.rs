@@ -11,15 +11,15 @@ fn current_registry_should_cover_each_portable_inventory_row_once() {
         .filter_map(|case| case.source_test())
         .collect::<HashSet<_>>();
 
-    assert_eq!(cases.len(), 405, "385 audited cases plus 20 closure cases");
+    assert_eq!(cases.len(), 407, "387 audited cases plus 20 closure cases");
     assert_eq!(ids.len(), cases.len());
-    assert_eq!(source_tests.len(), 385);
+    assert_eq!(source_tests.len(), 387);
     assert_eq!(
         cases
             .iter()
             .filter(|case| case.source_test().is_some())
             .count(),
-        385
+        387
     );
     assert!(cases.iter().all(|case| !case.spec_references().is_empty()));
     assert_eq!(
@@ -34,7 +34,7 @@ fn current_registry_should_cover_each_portable_inventory_row_once() {
             .iter()
             .filter(|case| case.requirement() == CaseRequirement::Functional)
             .count(),
-        399
+        401
     );
     let serialized = serde_json::to_value(cases[0]).unwrap();
     assert!(serialized.get("requirement").is_none());

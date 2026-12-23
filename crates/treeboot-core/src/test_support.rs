@@ -147,3 +147,28 @@ pub(crate) fn short_paths(max_len: usize) -> Vec<String> {
     });
     paths
 }
+
+/// A file that another user owns, unless root runs the tests.
+#[cfg(unix)]
+pub(crate) const FOREIGN_FILE: &str = "/etc/passwd";
+
+/// Returns why this user cannot give a file in `directory` the owner of
+/// [`FOREIGN_FILE`], or `None` for a user who can.
+///
+/// The permission is normally denied. In a user namespace that does not map the
+/// owner, the error is a different one.
+#[cfg(unix)]
+pub(crate) fn foreign_owner_error(directory: &Path) -> Option<std::io::ErrorKind> {
+    use std::os::unix::fs::{MetadataExt, chown};
+
+    let foreign = std::fs::metadata(FOREIGN_FILE).expect("foreign file should exist");
+    let probe = directory.join("probe");
+    std::fs::write(&probe, "").expect("probe should be written");
+    let own = std::fs::metadata(&probe).expect("probe metadata should be readable");
+    // Like a copy, which leaves an owner or group that already matches alone.
+    let uid = (own.uid() != foreign.uid()).then_some(foreign.uid());
+    let gid = (own.gid() != foreign.gid()).then_some(foreign.gid());
+    let given = chown(&probe, uid, gid);
+    std::fs::remove_file(probe).expect("probe should be removed");
+    given.err().map(|error| error.kind())
+}

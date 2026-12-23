@@ -1,4 +1,4 @@
-# treeboot Specification v2.14.0
+# treeboot Specification v2.15.0
 
 A portable worktree lifecycle helper that lets every coding agent, editor, and
 orchestration tool run the same repo-local bootstrap and teardown commands.
@@ -1760,6 +1760,50 @@ Immediately before a file operation mutates a target, treeboot must re-check the
 live target ancestor chain. If a target ancestor became a symlink or
 non-directory after validation, that operation fails before mutating the target.
 
+### Creating a file
+
+When `copy` or `sync` creates a regular file, it opens the final target path
+exclusively and writes to it directly, without a temporary entry. If an entry
+exists there by then, the operation fails and the entry stays as it is. treeboot
+sets the ownership before it writes any content, then the modified time, and the
+permissions last. It sets them on the file that was opened, even if another
+entry takes its path in the meantime. That entry stays as it is, and the copy
+still succeeds unless something else fails.
+
+The content must never be readable more widely than the finished file. On
+platforms with Unix permissions, the permission bits of the new file allow only
+its owner to read or write it until the content, ownership, and modified time
+are in place. When permissions are ignored, the file has the platform's default
+mode for new files from the start, because that is also its final mode. This
+covers permission bits only, not access that the file inherits from an access
+control list of its directory.
+
+If creating the file fails before it has its content, ownership, modified time,
+and permissions, treeboot must delete it again and report the original error. A
+denied ownership change is only a [warning](#file-metadata-preservation), so it
+keeps the file. A finished file stays if a later step of the operation fails. So
+do directories and other entries that the operation already created, replaced,
+or deleted.
+
+treeboot deletes only the file that it created. For a target inside the
+worktree, it first checks that the ancestors up to the worktree are still real
+directories. An ancestor that is now a symlink or another non-directory makes
+the check fail. Outside the worktree, which needs an
+[explicit option](#outside-worktree-targets-need-an-explicit-escape-hatch), an
+ancestor may be a symlink, so there is no such check. If nothing is left at the
+target, or another entry took its place, treeboot leaves everything alone and
+reports only the original error. If the check or the deletion fails, the error
+also says that the incomplete file could not be removed, why, and that it must
+be removed before trying again. treeboot cannot exclude another program that
+replaces the file between the check and the deletion. The entry that was put
+there can then be deleted.
+
+If treeboot is interrupted, for example by a signal or a power loss, an
+incomplete file can stay at the target. On platforms with Unix permissions, its
+permission bits allow only its owner to read or write it, or are the default
+mode when permissions are ignored. treeboot gives this file no special
+treatment: a later `copy` skips it like any other existing target.
+
 ### Replacing a target
 
 When `copy`, `sync`, or `symlink` replaces an existing file or symlink, a
@@ -1843,6 +1887,7 @@ normal command-start `allow_failure` policy.
 | Copy or sync source file leaves the root path before apply  | Fail that operation before mutating the target.                 |
 | Copy or sync source file changes type or cannot be opened   | Fail that operation before mutating the target.                 |
 | Copy or sync opens another file than the one it checked     | Fail that operation before mutating the target.                 |
+| Creating a file with copy or sync fails partway             | Delete the incomplete file and report the original error.       |
 | Replacing a file or symlink fails before the new one is set | Keep the old file or symlink as it was.                         |
 | Preserved source symlink would give another link at apply   | Fail that operation before mutating the target.                 |
 | Strict mode with any sync operation                         | Fail before any file operation or command runs.                 |

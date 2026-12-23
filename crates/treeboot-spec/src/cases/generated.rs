@@ -155,6 +155,14 @@ pub(crate) const DEFINITIONS: &[CaseDefinition] = &[
     CaseDefinition::new(CaseMetadata::new("manual.sync.honor-ignore-metadata-permissions", "manual.sync_should_honor_ignore_metadata_permissions", &["#manual-file-operation-commands"]), ported::manual::sync_should_honor_ignore_metadata_permissions),
     #[cfg(not(unix))]
     CaseDefinition::skipped(CaseMetadata::new("manual.sync.honor-ignore-metadata-permissions", "manual.sync_should_honor_ignore_metadata_permissions", &["#manual-file-operation-commands"]), "requires a Unix host"),
+    #[cfg(unix)]
+    CaseDefinition::new(CaseMetadata::new("manual.new-file.get-source-or-default-mode", "manual.new_file_should_get_source_or_default_mode", &["#creating-a-file", "#file-metadata-preservation"]), ported::manual::new_file_should_get_source_or_default_mode),
+    #[cfg(not(unix))]
+    CaseDefinition::skipped(CaseMetadata::new("manual.new-file.get-source-or-default-mode", "manual.new_file_should_get_source_or_default_mode", &["#creating-a-file", "#file-metadata-preservation"]), "requires a Unix host"),
+    #[cfg(target_os = "linux")]
+    CaseDefinition::new(CaseMetadata::new("manual.failed-copy-or-sync.not-leave-a-new-file", "manual.failed_copy_or_sync_should_not_leave_a_new_file", &["#creating-a-file"]), ported::manual::failed_copy_or_sync_should_not_leave_a_new_file),
+    #[cfg(not(target_os = "linux"))]
+    CaseDefinition::skipped(CaseMetadata::new("manual.failed-copy-or-sync.not-leave-a-new-file", "manual.failed_copy_or_sync_should_not_leave_a_new_file", &["#creating-a-file"]), "requires Linux procfs where /proc/self/mem is an openable regular file whose offset-zero read fails"),
     CaseDefinition::new(CaseMetadata::new("manual.sync-verbose.report-concrete-file-actions", "manual.sync_verbose_should_report_concrete_file_actions", &["#manual-file-operation-commands"]), ported::manual::sync_verbose_should_report_concrete_file_actions),
     CaseDefinition::new(CaseMetadata::new("manual.sync-delete.remove-target-only-files", "manual.sync_delete_should_remove_target_only_files", &["#manual-file-operation-commands"]), ported::manual::sync_delete_should_remove_target_only_files),
     CaseDefinition::new(CaseMetadata::new("manual.sync-delete.preserve-ignored-target-only-files", "manual.sync_delete_should_preserve_ignored_target_only_files", &["#manual-file-operation-commands"]), ported::manual::sync_delete_should_preserve_ignored_target_only_files),
@@ -264,9 +272,9 @@ pub(crate) const DEFINITIONS: &[CaseDefinition] = &[
     #[cfg(not(target_os = "linux"))]
     CaseDefinition::skipped(CaseMetadata::new("run.structured-run-preflight-non-utf8-expanded-child-before-mutation", "run.structured_run_should_preflight_non_utf8_expanded_child_before_mutation", &["#treeboot-plan-and-structured-treeboot-run"]), "requires Linux because the case uses a non-UTF-8 expanded child path"),
     #[cfg(target_os = "linux")]
-    CaseDefinition::new(CaseMetadata::new("run.structured-execute-failure.keep-stdout-empty-and-prior-effects-only", "run.structured_execute_failure_should_keep_stdout_empty_and_prior_effects_only", &["#treeboot-plan-and-structured-treeboot-run"]), ported::run::structured_execute_failure_should_keep_stdout_empty_and_prior_effects_only),
+    CaseDefinition::new(CaseMetadata::new("run.structured-execute-failure.keep-stdout-empty-and-prior-effects-only", "run.structured_execute_failure_should_keep_stdout_empty_and_prior_effects_only", &["#treeboot-plan-and-structured-treeboot-run", "#creating-a-file"]), ported::run::structured_execute_failure_should_keep_stdout_empty_and_prior_effects_only),
     #[cfg(not(target_os = "linux"))]
-    CaseDefinition::skipped(CaseMetadata::new("run.structured-execute-failure.keep-stdout-empty-and-prior-effects-only", "run.structured_execute_failure_should_keep_stdout_empty_and_prior_effects_only", &["#treeboot-plan-and-structured-treeboot-run"]), "requires Linux procfs where /proc/self/mem is an openable regular file whose offset-zero read fails"),
+    CaseDefinition::skipped(CaseMetadata::new("run.structured-execute-failure.keep-stdout-empty-and-prior-effects-only", "run.structured_execute_failure_should_keep_stdout_empty_and_prior_effects_only", &["#treeboot-plan-and-structured-treeboot-run", "#creating-a-file"]), "requires Linux procfs where /proc/self/mem is an openable regular file whose offset-zero read fails"),
     CaseDefinition::new(CaseMetadata::new("run.strict-missing-config.exit-with-runtime-failure", "run.strict_missing_config_should_exit_with_runtime_failure", &["#treeboot-run"]), ported::run::strict_missing_config_should_exit_with_runtime_failure),
     CaseDefinition::new(CaseMetadata::new("run.env-strict-missing-config.exit-with-runtime-failure", "run.env_strict_missing_config_should_exit_with_runtime_failure", &["#treeboot-run"]), ported::run::env_strict_missing_config_should_exit_with_runtime_failure),
     CaseDefinition::new(CaseMetadata::new("run.strict-root-checkout.exit-with-runtime-failure", "run.strict_root_checkout_should_exit_with_runtime_failure", &["#treeboot-run"]), ported::run::strict_root_checkout_should_exit_with_runtime_failure),

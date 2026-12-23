@@ -464,7 +464,7 @@ fn copy_should_use_content_and_metadata_of_the_open_file() {
     fs::rename(&source, temp.path().join("moved")).expect("source should move");
     fs::write(&source, "swapped").expect("source should be replaced");
     let target = temp.path().join("target");
-    copy_file_with_metadata_with_policy(
+    create_file(
         FileOperationKind::Copy,
         source_file,
         &target,
