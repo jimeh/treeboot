@@ -148,6 +148,9 @@ const SITUATIONS: &[Situation] = &[
     link_situation("only a dangling source link fails", (1, 1), |facts| {
         facts.fails_only_for_source_link(Referent::Missing)
     }),
+    link_situation("only a separator breaks a source link", (1, 1), |facts| {
+        facts.fails_only_for_source_link(Referent::SlashedFile)
+    }),
     link_situation("only a link out of the root fails", (1, 1), |facts| {
         facts.fails_only_for_source_link(Referent::Elsewhere)
     }),

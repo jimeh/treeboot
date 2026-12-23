@@ -27,7 +27,7 @@ use tree::{Fixture, Snapshot, TARGET, TARGET_PARENT, below, symlinks_supported};
 /// runners.
 const CASES: u32 = 96;
 /// Reaches every situation in `labels.rs`.
-const SEED: u64 = 108;
+const SEED: u64 = 218;
 /// Bounds the search for a smaller failing case, so that a failure on a slow
 /// machine is reported instead of running into the time limit of a CI job.
 const MAX_SHRINK_MILLISECONDS: u32 = 60_000;

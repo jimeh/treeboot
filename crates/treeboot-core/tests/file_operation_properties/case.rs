@@ -337,10 +337,17 @@ fn lone_conflict() -> BoxedStrategy<(Vec<Rule>, Trees)> {
             vec![("vendor", blocker)],
         )
     });
-    let unsafe_link = select(vec![Referent::Missing, Referent::Elsewhere])
-        .prop_map(|referent| (vec![], vec![("vendor", Node::Link(referent))], vec![]));
+    let unsafe_link = select(vec![
+        Referent::Missing,
+        Referent::SlashedFile,
+        Referent::Elsewhere,
+    ])
+    .prop_map(|referent| (vec![], vec![("vendor", Node::Link(referent))], vec![]));
 
-    (file(), prop_oneof![blocked_re_inclusion, unsafe_link])
+    (
+        file(),
+        prop_oneof![2 => blocked_re_inclusion, 3 => unsafe_link],
+    )
         .prop_map(move |(free, (ignore, mut source, mut target))| {
             source.extend([("", directory), ("a", free)]);
             target.push(("", directory));
@@ -530,9 +537,9 @@ fn entry_pair() -> BoxedStrategy<Pair> {
         3 => file().prop_map(|node| (Some(node), None)),
         4 => file().prop_map(|node| (None, Some(node))),
         5 => file().prop_map(|node| (Some(node), Some(node))),
-        6 => file_and_variation().prop_map(both),
-        3 => file_and_rewrite().prop_map(both),
-        3 => file_and_drift().prop_map(both),
+        3 => file_and_variation().prop_map(both),
+        5 => file_and_rewrite().prop_map(both),
+        5 => file_and_drift().prop_map(both),
         1 => (file(), target_link()).prop_map(both),
         1 => target_link().prop_map(|link| (None, Some(link))),
         1 => source_link().prop_map(|link| (Some(link), None)),
