@@ -54,7 +54,7 @@ module.exports = {
       extractVersion: "^v?(?<version>.+)$",
       matchDepNames: [
         "github:colbymchenry/codegraph",
-        "github:jdx/jactionlint",
+        "github:jdx/arbitre",
         "github:jimeh/treeboot",
       ],
       matchManagers: ["mise"],
